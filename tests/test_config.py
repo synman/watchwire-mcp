@@ -121,8 +121,12 @@ def test_no_tracked_file_holds_a_private_name():
         banned = [re.compile(line.strip(), re.I) for line in fh if line.strip() and not line.startswith("#")]
     assert banned
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    listed = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, check=True).stdout
-    paths = [name for name in listed.split("\0") if name and os.path.isfile(os.path.join(root, name))]
+    if os.path.exists(os.path.join(root, ".git")):
+        listed = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, check=True).stdout.split("\0")
+    else:      # a shipped copy has no index: every file in it is checked, bar caches and hidden directories
+        listed = [os.path.relpath(os.path.join(here, name), root) for here, dirs, names in os.walk(root) for name in names
+                  if not any(part.startswith(".") or part == "__pycache__" for part in os.path.relpath(here, root).split(os.sep) if part != ".")]
+    paths = [name for name in listed if name and os.path.isfile(os.path.join(root, name))]
     assert len(paths) > 60
     for name in paths:
         with open(os.path.join(root, name), encoding="utf-8", errors="replace") as fh:
