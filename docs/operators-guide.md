@@ -101,6 +101,15 @@ Limits, stated plainly:
 - **A node that cannot reach the service raises no alert of its own.** The service notices instead, by the stale report.
 - **A failed wake is sent again.** The poller saves no cursor for an owner whose wake was not sent, so the same change is sent on a later poll (proof: `poller.py` `step`, the `continue` when `ok` is false; `wake.py` `NOT_SENT`).
 
+## Choosing checks that are worth a wake
+
+Every wake costs the woken agent a turn and a reply, so a check goes false only when someone has to act.
+
+- A state that comes and goes in normal work is not a fault. A worker that is busy, compacting or near its context limit is working. A check on such a state wakes its owner many times a day for nothing.
+- Keep the watch's instructions to a line or two. Every wake carries them in full.
+- If the first few wakes need no action, the check is wrong. Take the watch down or change the check at once, with `watch_edit`. Closing the wakes one by one fixes nothing.
+- Before a watch goes live, read what it sees with `watch_now` and ask what would make each check flip in an hour of normal work.
+
 ## Watch instructions
 
 A watch can carry instructions: text that tells the woken agent what to do with what comes in. Give them in `watch_add` as `instructions`. Every wake from that watch shows them, so an agent that lost its context still knows the job (proof: `watchwire_mcp/server.py` `clean_instructions`; `watchwire_mcp/wake.py` `wake_body`; `tests/test_wake.py`).
