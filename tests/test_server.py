@@ -59,7 +59,9 @@ def mcp(store):
 
 
 def tool(mcp, name):
-    return mcp._tool_manager.get_tool(name).fn
+    """The plain function under a tool. A tool that may wait runs it on a worker thread."""
+    fn = mcp._tool_manager.get_tool(name).fn
+    return getattr(fn, "__wrapped__", fn)
 
 
 def jira(store, wid="w1", owner=OWNER_A):
@@ -105,11 +107,11 @@ def raw_post(url, body, headers, chunked=False):
 def test_conformity(mcp):
     tools = asyncio.run(mcp.list_tools())
     names = {t.name for t in tools}
-    assert len(tools) == 7
-    assert names == {"watch_sources", "watch_list", "watch_events", "watch_add", "watch_tick", "watch_remove",
-                     "watch_report"}
-    reads = {"watch_sources", "watch_list", "watch_events"}
-    writes = {"watch_add", "watch_tick", "watch_remove", "watch_report"}
+    assert len(tools) == 9
+    assert names == {"watch_sources", "watch_list", "watch_events", "watch_now", "watch_add", "watch_edit",
+                     "watch_tick", "watch_remove", "watch_report"}
+    reads = {"watch_sources", "watch_list", "watch_events", "watch_now"}
+    writes = {"watch_add", "watch_edit", "watch_tick", "watch_remove", "watch_report"}
     for t in tools:
         assert t.annotations.title
         assert t.annotations.readOnlyHint is (t.name in reads)
@@ -147,7 +149,7 @@ def test_agents_are_sent_to_a_timer_before_a_session_loop(mcp):
 def test_instructions_fit_and_name_everything(mcp):
     text = mcp.instructions
     assert len(text) <= 2048
-    for name in ("watch_sources", "watch_list", "watch_events", "watch_add", "watch_tick", "watch_remove",
+    for name in ("watch_sources", "watch_list", "watch_events", "watch_now", "watch_add", "watch_edit", "watch_tick", "watch_remove",
                  "watch_report"):
         assert name in text
     assert "mcp-admin-token" in text
@@ -285,7 +287,7 @@ def test_watch_add_refuses_bad_http_probe_target(store, mcp):
     target = {"url": "https://probe.example.test/x", "when": {"op": "eq", "value": "1"},
               "json_path": "a"}
     with pytest.raises(ValueError) as exc:
-        add("p1", "http_probe", target, OWNER_A, confirmed=True)
+        add("http_probe", target, OWNER_A, "p1", confirmed=True)
     assert str(exc.value) == "probe host not allowed: probe.example.test"
     with pytest.raises(KeyError):
         store.get("p1")
@@ -293,7 +295,7 @@ def test_watch_add_refuses_bad_http_probe_target(store, mcp):
 
 def test_watch_add_refuses_a_bad_mail_target(store, mcp):
     with pytest.raises(ValueError, match="mail query may not hold a double quote"):
-        tool(mcp, "watch_add")("m1", "mail", {"query": 'subject:"a"'}, OWNER_A, confirmed=True)
+        tool(mcp, "watch_add")("mail", {"query": 'subject:"a"'}, OWNER_A, "m1", confirmed=True)
     assert store.list(OWNER_A, "all") == []
 
 
@@ -644,7 +646,7 @@ def test_watch_add_preview_content_is_exact(store, mcp):
     assert result["consequence"].strip()
     assert "whisper" in result["consequence"]
     assert result["target"] == {"watch_id": "p2", "source": "jira", "owner": OWNER_A,
-                                "target": {"key": "X-1"}, "days": 3, "instructions": None}
+                                "target": {"key": "X-1"}, "days": 3, "instructions": None, "once": False}
 
 
 def test_watch_remove_preview_content_is_exact(store, mcp):
@@ -916,8 +918,8 @@ INSTRUCTIONS_TEXT = (
     "owner is session@host, where host is node-a or node-b. "
     "Use it to watch a chat, mailbox, ticket, pull request, deploy, metric, knowledge topic, test suite time or process and be woken "
     "when it changes, instead of polling it yourself. Nothing fits, or it is not set up here yet? You are welcome to ask: tell ops@node-a what should wake you "
-    "and where it can be read, before you write a poller, cron or script. " + server.NO_LOOP + " Reads: watch_sources, watch_list, watch_events. "
-    "Writes: watch_add, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
+    "and where it can be read, before you write a poller, cron or script. " + server.NO_LOOP + " Reads: watch_sources (it also says how to choose), watch_list, watch_events and watch_now, what a watch sees now. "
+    "Writes: watch_add, watch_edit, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
     "confirmed=True. Every call needs the mcp-admin-token bearer header; without it every tool "
     "is refused. Start with watch_sources for target shapes. A watch of any source, chat included, "
     "never expires unless watch_add is given days; only a timer ends by itself, after 30 days. watch_add can also save instructions on a watch: text "
@@ -1270,7 +1272,7 @@ COMPLEX_PROBE_ADD = [
 def test_watch_add_refuses_a_complex_http_probe_regex(store, mcp, monkeypatch, target, text):
     monkeypatch.setenv("WATCHWIRE_PROBE_HOSTS", "probe.example.test")
     with pytest.raises(ValueError) as exc:
-        tool(mcp, "watch_add")("p1", "http_probe", target, OWNER_A, confirmed=True)
+        tool(mcp, "watch_add")("http_probe", target, OWNER_A, "p1", confirmed=True)
     assert str(exc.value) == text
     with pytest.raises(KeyError):
         store.get("p1")
@@ -1279,7 +1281,7 @@ def test_watch_add_refuses_a_complex_http_probe_regex(store, mcp, monkeypatch, t
 def test_watch_add_refuses_a_complex_log_match_regex(store, mcp):
     check = {"name": "err", "kind": "log_match", "path": "~/app.log", "regex": "(a+)+$"}
     with pytest.raises(ValueError) as exc:
-        tool(mcp, "watch_add")("pr2", "process", process_target(checks=[check]), OWNER_A,
+        tool(mcp, "watch_add")("process", process_target(checks=[check]), OWNER_A, "pr2",
                                confirmed=True)
     assert str(exc.value) == "check err regex is too complex"
     with pytest.raises(KeyError):
@@ -1631,7 +1633,7 @@ def test_adding_a_watch_logs_the_size_of_its_instructions_never_the_text(mcp, ca
 def test_tool_texts_tell_an_agent_how_to_use_instructions(mcp):
     tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
     doc = tools["watch_add"].description
-    for words in ("INSTRUCTIONS:", "approve nothing", "No tool edits a watch", "wait 2 minutes"):
+    for words in ("INSTRUCTIONS:", "approve nothing", "watch_edit changes a watch"):
         assert words in doc, words
     schema = tools["watch_add"].inputSchema["properties"]["instructions"]["description"]
     for words in ("at most %d characters" % server.INSTRUCTIONS_MAX, "Never a credential", "Example:"):

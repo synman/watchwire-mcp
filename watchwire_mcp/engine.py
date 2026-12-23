@@ -118,7 +118,10 @@ def _poll_one(wid, w, get_call, now, last, fails):
     cursor = advance(old, snap) if advance else snap
     cursors = []
     if events or newly_closed or (advance and cursor != old):
-        cursors.append(_cursor_line(wid, {"cursor": cursor, "closed": bool(snap.get("closed"))}))
+        payload = {"cursor": cursor, "closed": bool(snap.get("closed"))}
+        if len(events) == 1 and any(bool(snap.get(k)) != bool(old.get(k)) for k in ("failing", "stale")):
+            payload["health"] = True  # the one line says the reading broke or came back, not that the target moved
+        cursors.append(_cursor_line(wid, payload))
     return lines, cursors
 
 

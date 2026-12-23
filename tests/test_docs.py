@@ -268,7 +268,7 @@ def test_template_is_valid_json_and_previews(mcp, store):
     assert kinds == set(KINDS)
     args["watch_id"] = "docs-test"
     args["owner"] = OWNER
-    preview = mcp._tool_manager.get_tool("watch_add").fn(**args)
+    preview = mcp._tool_manager.get_tool("watch_add").fn.__wrapped__(**args)
     assert preview["confirmation_required"] is True
     assert store.list(OWNER, "all") == []
 

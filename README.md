@@ -150,7 +150,9 @@ The service speaks streamable HTTP at `/mcp`. A client entry, here for Claude Co
 }
 ```
 
-The agent gets seven tools: `watch_sources`, `watch_list`, `watch_events`, `watch_add`, `watch_tick`, `watch_remove` and `watch_report`. The last one is for the pusher. A write shows a preview first and changes nothing until it is called with `confirmed=True`.
+The agent gets nine tools: `watch_sources`, `watch_list`, `watch_events`, `watch_now`, `watch_add`, `watch_edit`, `watch_tick`, `watch_remove` and `watch_report`. The last one is for the pusher. A write shows a preview first and changes nothing until it is called with `confirmed=True`.
+
+`watch_add` shows what the source reads at that moment, so you know at once that the watch looks at the right thing. Give `once` for "tell me when it is done": the watch ends after its first wake. `watch_edit` changes a live watch, and it keeps its place.
 
 Tell your agents to use a `timer` watch in place of `/loop` or a session cron job: [timers](docs/operators-guide.md#timers).
 

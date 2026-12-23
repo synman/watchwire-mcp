@@ -50,11 +50,12 @@ def loop(store, clock):
 
 
 def fn(store, name):
-    return server.build_server(store)._tool_manager.get_tool(name).fn
+    found = server.build_server(store)._tool_manager.get_tool(name).fn
+    return getattr(found, "__wrapped__", found)
 
 
 def add(store, target, wid="t1", owner=OWNER, **more):
-    return fn(store, "watch_add")(wid, "timer", target, owner, confirmed=True, **more)
+    return fn(store, "watch_add")("timer", target, owner, wid, confirmed=True, **more)
 
 
 def tick(store, wid="t1", owner=OWNER, confirmed=True, **more):

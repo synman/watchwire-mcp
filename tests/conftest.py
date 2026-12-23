@@ -8,12 +8,13 @@ import pytest
 os.environ.update(WATCHWIRE_HOSTS="node-a,node-b", WATCHWIRE_SENDER="watchwire-relay@node-b",
                   WATCHWIRE_OWNER="ops@node-a")
 
-from watchwire_mcp import availability, config
+from watchwire_mcp import availability, config, reading
 
 
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_availability: keep the real availability.unavailable instead of the all-sources stub")
+    config.addinivalue_line("markers", "real_reading: keep the real reading.look instead of the stub")
 
 
 @pytest.fixture(autouse=True)
@@ -26,6 +27,13 @@ def stub_availability(request, monkeypatch):
     if request.node.get_closest_marker("real_availability"):
         return
     monkeypatch.setattr(availability, "unavailable", lambda source, live=False: None)
+
+
+@pytest.fixture(autouse=True)
+def stub_reading(request, monkeypatch):
+    """watch_add shows a live reading. No test may reach a source for it unless it asks to."""
+    if not request.node.get_closest_marker("real_reading"):
+        monkeypatch.setattr(reading, "look", lambda source, target: {"read_at": 1, "value": "stub", "notes": []})
 
 
 @pytest.fixture

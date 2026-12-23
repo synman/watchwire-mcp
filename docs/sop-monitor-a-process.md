@@ -19,7 +19,7 @@ When an owner asks to be woken about a process, a tmux session or a heartbeat fi
 
 ## Preconditions
 
-- You hold the seven `watch_*` tools and the bearer in your MCP configuration. Do not print or paste the bearer.
+- You hold the `watch_*` tools and the bearer in your MCP configuration. Do not print or paste the bearer.
 - Your owner address is `session@host`, where host is one the service serves; its instructions list them (proof: `config.py` `owner_host_ok`).
 - The target node has a pusher pushing to the service. Without one, the watch does not report stale. A stale line fires only when a watch has seen a fresh report and the next report is stale or missing. A watch on a node that never pushes produces no line at all, and the first fresh report later produces `reporting again` (proof: `adapters/process.py` `diff`; `engine.py` `_poll_one`). Confirm with the node's owner that the pusher runs before you rely on a wake.
 

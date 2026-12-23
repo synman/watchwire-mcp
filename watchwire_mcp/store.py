@@ -19,7 +19,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS watches(
     id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL, owner TEXT NOT NULL,
     expires INTEGER, cursor TEXT, closed INTEGER NOT NULL DEFAULT 0, stopped TEXT,
-    created INTEGER NOT NULL, instructions TEXT);
+    created INTEGER NOT NULL, instructions TEXT, once INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events(
     seq INTEGER PRIMARY KEY AUTOINCREMENT, watch_id TEXT NOT NULL, ts INTEGER NOT NULL,
     kind TEXT NOT NULL, summary TEXT NOT NULL);
@@ -46,6 +46,14 @@ def _clock(now):
     return int(time.time()) if now is None else now
 
 
+def expiry(days, now):
+    """The end time of a watch that runs for days from now. Raises ValueError."""
+    if (isinstance(days, bool) or not isinstance(days, (int, float))
+            or not (math.isfinite(days) and days > 0)):
+        raise ValueError("days must be a positive number: %s" % days)
+    return now + int(days * 86400)
+
+
 def _dump(value):
     return None if value is None else json.dumps(value)
 
@@ -63,6 +71,7 @@ def _watch(row):
         "created": row["created"],
         "last_event_at": row["last_event_at"],
         "instructions": row["instructions"],
+        "once": bool(row["once"]),
     }
 
 
@@ -72,10 +81,12 @@ class Store:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with self._conn() as c:
             c.executescript(SCHEMA)
-            # A store made before this column existed keeps its rows; older code ignores the column.
-            if "instructions" not in {row["name"] for row in c.execute("PRAGMA table_info(watches)")}:
-                c.execute("ALTER TABLE watches ADD COLUMN instructions TEXT")
-                log.info("store column added: watches.instructions")
+            # A store made before a column existed keeps its rows; older code ignores the column.
+            held = {row["name"] for row in c.execute("PRAGMA table_info(watches)")}
+            for column, kind in (("instructions", "TEXT"), ("once", "INTEGER NOT NULL DEFAULT 0")):
+                if column not in held:
+                    c.execute("ALTER TABLE watches ADD COLUMN %s %s" % (column, kind))
+                    log.info("store column added: watches.%s", column)
             c.execute("PRAGMA journal_mode=WAL")
 
     @contextlib.contextmanager
@@ -92,7 +103,7 @@ class Store:
             conn.close()
 
     def add(self, watch_id, source, target, owner, days=None, now=None, instructions=None,
-            cursor=None, expires=None):
+            cursor=None, expires=None, once=False):
         now = _clock(now)
         with self._conn() as c:
             if c.execute("SELECT 1 FROM watches WHERE id = ?", (watch_id,)).fetchone():
@@ -107,15 +118,26 @@ class Store:
             if not isinstance(target.get("id"), str) or not target["id"]:
                 raise ValueError("chat target needs id")
         if days is not None:
-            if (isinstance(days, bool) or not isinstance(days, (int, float))
-                    or not (math.isfinite(days) and days > 0)):
-                raise ValueError("days must be a positive number: %s" % days)
-            expires = now + int(days * 86400)
+            expires = expiry(days, now)
         with self._conn() as c:
             c.execute("INSERT INTO watches(id, source, target, owner, expires, cursor, closed, "
-                      "stopped, created, instructions) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)",
+                      "stopped, created, instructions, once) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)",
                       (watch_id, source, json.dumps(target), owner, expires, _dump(cursor), now,
-                       instructions))
+                       instructions, int(once)))
+        return self.get(watch_id)
+
+    def edit(self, watch_id, owner, changes):
+        """Set instructions, expires or once on an active watch and leave its cursor alone. Raises KeyError
+        when the owner holds no active watch by that id."""
+        if not changes or set(changes) - {"instructions", "expires", "once"}:
+            raise ValueError("an edit sets instructions, expires or once")
+        names = sorted(changes)
+        with self._conn() as c:
+            done = c.execute("UPDATE watches SET %s WHERE id = ? AND owner = ? AND closed = 0 AND stopped IS NULL"
+                             % ", ".join(name + " = ?" for name in names),
+                             (*(changes[name] for name in names), watch_id, owner))
+            if done.rowcount != 1:
+                raise KeyError(watch_id)
         return self.get(watch_id)
 
     def get(self, watch_id):
@@ -150,7 +172,7 @@ class Store:
                              "ORDER BY w.id").fetchall()
         return {w["id"]: {"source": w["source"], "target": w["target"], "owner": w["owner"],
                           "expires": w["expires"], "cursor": w["cursor"], "closed": False,
-                          "stopped": None, "instructions": w["instructions"]}
+                          "stopped": None, "instructions": w["instructions"], "once": w["once"]}
                 for w in map(_watch, rows)}
 
     def apply_cursor(self, watch_id, payload):

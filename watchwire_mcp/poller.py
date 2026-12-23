@@ -212,6 +212,18 @@ class Poller:
         except KeyError:
             pass
 
+    @staticmethod
+    def _end_once(group, live):
+        """Add the end of each once watch that has a wake in this group, as a line and a cursor. A line about
+        the reading itself, such as a call that fails, does not end it: the owner still waits for the change."""
+        held = {wid for wid, payload in group["cursors"] if payload.get("health")}
+        ended = {wid_of(line) for line in group["lines"] if line.startswith(("CLOSED ", "EXPIRED ", "STOPPED "))}
+        for wid in sorted(group["wids"] - held - ended):
+            if live[wid].get("once"):
+                group["lines"].append("CLOSED %s src=%s :: ended after its first wake, as asked"
+                                      % (wid, live[wid]["source"]))
+                group["cursors"].append((wid, {"closed": True}))
+
     def step(self):
         now = int(self.clock())
         live = self.store.poll_set()
@@ -305,6 +317,7 @@ class Poller:
         sent_owners = []
         for owner in sorted(groups):
             group = groups[owner]
+            self._end_once(group, live)
             told = {wid: live[wid].get("instructions") for wid in group["wids"]}
             body = wake.wake_body(group["lines"], told) if group["lines"] else None
             ok = True if body is None else self.send(owner, body)

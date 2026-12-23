@@ -1,21 +1,24 @@
-"""MCP server for watchwire-mcp: seven watch tools behind the mcp-admin-token bearer."""
+"""MCP server for watchwire-mcp: nine watch tools behind the mcp-admin-token bearer."""
 
+import asyncio
 import contextvars
+import functools
 import hashlib
 import hmac
 import json
 import os
 import re
+import secrets
 import sys
 import time
 import unicodedata
 
 from mcp.server.fastmcp import FastMCP
 
-from watchwire_mcp import availability, config
+from watchwire_mcp import availability, config, reading
 from watchwire_mcp.adapters import servicenow, timer
 from watchwire_mcp.checks import MAX_CHECKS, definition, validate_checks
-from watchwire_mcp.store import SOURCES, Store
+from watchwire_mcp.store import SOURCES, Store, expiry
 
 log = config.get_logger("server")
 
@@ -98,6 +101,16 @@ def _check_mcp_read_only(target):
                          % (target["server"], type(exc).__name__)) from None
 
 
+# First line that fits. watch_sources returns it, so an agent meets it before it builds a wait of its own.
+HOW_TO_CHOOSE = (
+    "Must it be safe or happen with no agent awake? The tool acts or tells a person. Never wait on a wake for that.",
+    "Is it your own short job that ends with your session? Use your client's completion notice.",
+    "Do you wait for something to change? Watch that thing. Most cases end here.",
+    "Must you come back to the work again and again, or once later? Use a timer watch, never a session loop.",
+    "Is the value not readable? Ask the owner of that tool to add it to a read-only answer.",
+    "Does a watch itself fall short? Ask the owner of this service.",
+)
+
 NO_LOOP = ("Need to wake yourself again and again, or once later? Use a timer watch, not /loop, a cron job or a "
            "scheduled wakeup: those die with your session, a timer does not.")
 
@@ -110,8 +123,8 @@ def instructions():
         "owner is session@host, where host is " + config.hosts_text() + ". "
         "Use it to watch a chat, mailbox, ticket, pull request, deploy, metric, knowledge topic, test suite time or process and be woken "
         "when it changes, instead of polling it yourself. " + no_fit() + " " + NO_LOOP + " "
-        "Reads: watch_sources, watch_list, watch_events. "
-        "Writes: watch_add, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
+        "Reads: watch_sources (it also says how to choose), watch_list, watch_events and watch_now, what a watch sees now. "
+        "Writes: watch_add, watch_edit, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
         "confirmed=True. Every call needs the mcp-admin-token bearer header; without it every tool "
         "is refused. Start with watch_sources for target shapes. A watch of any source, chat included, "
         "never expires unless watch_add is given days; only a timer ends by itself, after 30 days. watch_add can also save instructions on a watch: text "
@@ -171,6 +184,18 @@ def public_watch(watch):
     if watch["source"] == "timer" and watch["cursor"]:
         shown["timer"] = timer.public(watch["cursor"])
     return shown
+
+
+def off_loop(fn):
+    """fn run on a worker thread, because it may wait for a source and the event loop serves every session."""
+    @functools.wraps(fn)
+    async def threaded(*args, **kwargs):
+        return await asyncio.to_thread(fn, *args, **kwargs)
+
+    return threaded
+
+
+ONCE_TIMER = "a timer takes no once: use after or at for a single wake"
 
 
 def _check_reset_by(target, owner, store):
@@ -349,8 +374,8 @@ def build_server(store):
         each source accepts.
         Returns: count and sources, each with use_for (what wakes you) and its sorted required and
         optional target keys, unavailable, each source not set up here with its
-        reason, needs, the setup that closes the gap, and ask, how to get it, mcp_servers, the servers an mcp watch may call now, and no_fit,
-        what to do when none fits.
+        reason, needs, the setup that closes the gap, and ask, how to get it, mcp_servers, the servers an mcp watch may call now,
+        how_to_choose, whose first line that fits says what to use, and no_fit, what to do when none fits.
         """
         from watchwire_mcp.adapters import mcp as mcp_source
         sources, unavailable = [], []
@@ -364,7 +389,7 @@ def build_server(store):
             required, optional = SOURCE_FIELDS[source]
             sources.append({"source": source, "use_for": USE_FOR[source], "required": sorted(required),
                             "optional": sorted(optional)})
-        return {"count": len(sources), "sources": sources, "unavailable": unavailable,
+        return {"how_to_choose": list(HOW_TO_CHOOSE), "count": len(sources), "sources": sources, "unavailable": unavailable,
                 "mcp_servers": sorted(mcp_source.servers()), "no_fit": no_fit()}
 
     @mcp.tool(name="watch_list", annotations={"title": "List Watches", "readOnlyHint": True})
@@ -380,8 +405,8 @@ def build_server(store):
         watch_add.
         Sibling disambiguation: watch_events reads the events of one watch; this lists watches.
         Returns: count and watches. Each watch has id, source, target, owner, expires (epoch
-        seconds, null for no expiry), closed, stopped (a reason, or null), created, last_event_at
-        and instructions (null when none were saved). A timer also has timer: next_at (epoch
+        seconds, null for no expiry), closed, stopped (a reason, or null), created, last_event_at,
+        once (true when it ends after its first wake) and instructions (null when none were saved). A timer also has timer: next_at (epoch
         seconds), ticks, quiet_run, waiting_for_answer, held and reason. An empty list covers only this owner and
         state: ask with state all before you call a watch missing.
         """
@@ -415,13 +440,42 @@ def build_server(store):
             raise ValueError("no such watch: %s" % watch_id) from None
         return {"watch_id": watch_id, **page}
 
+    @mcp.tool(name="watch_now", annotations={"title": "Read Watch Now", "readOnlyHint": True})
+    @off_loop
+    def watch_now(
+        watch_id: Annotated[str, Field(description="Watch id from watch_list")],
+    ) -> dict:
+        """Show what one watch sees right now, without waiting for a change.
+
+        WHEN to use: to prove a watch reads the right thing, or to learn the state now before you wait
+        for the next one. Not for polling: the same answer comes back for 60 seconds, and the wake comes
+        by itself.
+        Sibling disambiguation: watch_events reads what the watch told you before; watch_list shows its
+        settings; this reads its source once.
+        Returns: watch_id, source, active, and now: read_at (epoch seconds) with value and notes, or
+        error, or pending when the source is slow. A chat's value is the lines of the last 24 hours that
+        would have woken you. A timer's is its schedule. Long key-like text is masked. The watch's own
+        place is not moved, so a change you see here still wakes you.
+        """
+        try:
+            watch = store.get(watch_id)
+        except KeyError:
+            raise ValueError("no such watch: %s" % watch_id) from None
+        if watch["source"] == "timer":
+            now = {"read_at": int(time.time()), "value": timer.public(watch["cursor"]), "notes": []}
+        else:
+            now = reading.look(watch["source"], watch["target"])
+        return {"watch_id": watch_id, "source": watch["source"],
+                "active": not watch["closed"] and watch["stopped"] is None, "now": now}
+
     def watch_add(
-        watch_id: Annotated[str, Field(description="1 to 64 letters, digits, _ . : - ; no spaces")],
         source: Annotated[str, Field(description="A source name from watch_sources")],
         target: Annotated[dict, Field(description="Target object with the source's required keys; see watch_sources. A process target is {node, checks, stale_after optional}; see docs/sop-monitor-a-process.md. An azure target is {check: a name, az: 1 to 5 argument lists of read-only az commands, predicate: {kind: appears, disappears, changes, above, below or expr}, interval optional}; see Azure watches in docs/operators-guide.md. A github target is {repo: owner/name} with pr, or kind issue and issue, or kind release, or kind repo for the whole repository with optional events, skip_actors and interval; see Repository watches in docs/operators-guide.md. A kb target is {topic: a knowledge topic key, which need not exist yet}. A mail target is {query: a mailbox search, subject: optional text the subject must hold}. An mcp target is {server: a mount the instance allows, tool: one the server marks readOnlyHint, predicate, and optional arguments, select such as rows[*].status_set[*], starts_with and interval}; see MCP tool watches in docs/operators-guide.md. A chat target is {id, and optional keys such as text_chars: how much of a message a wake shows, 140 by default, and skip_openings: a list of plain strings; a post whose first characters are one of them, case included, wakes nobody, so name your own tag there, such as [my-tag]}; see Chat watches in docs/operators-guide.md. A timer target is {every: a repeat such as 20m, 2h or 1d, or after: one delay, or at: one clock time with its offset such as 2026-01-31T09:00-05:00; every may be joined with after or at for its first tick; optional reset_by: ids of your other watches whose wake pushes this timer out, and hold_unanswered: true to hold ticks until you answer the last one with watch_tick}; see Timers in docs/operators-guide.md")],
         owner: Annotated[str, Field(description="Owner as " + owner_help())],
+        watch_id: Annotated[str | None, Field(description="1 to 64 letters, digits, _ . : - ; no spaces. Omit to have one made; the answer to the confirmed call names it.")] = None,
         days: Annotated[float | None, Field(description="Days before the watch expires, for any source including chat. Omit for no expiry; a timer without days ends after 30.")] = None,
         instructions: Annotated[str | None, Field(description="Optional. What the woken agent should do with what comes in, at most 4000 characters. Every wake from this watch shows it, apart from the incoming text. Say what to act on, what to ignore, the steps, where the result goes and what needs approval first. Name a skill or knowledge topic for a long procedure. Never a credential: watch_list and every wake show the text. Example: 'A message with no pull request link needs nothing: close the wake. Otherwise follow the review procedure in topic X, report to the operator in this session, and do not post.'")] = None,
+        once: Annotated[bool, Field(description="True ends the watch after its first wake, for 'tell me when X is done'. Not for a timer: use after or at.")] = False,
         confirmed: Annotated[bool, Field(description="False returns a preview; True adds the watch")] = False,
     ) -> dict:
         """Add a watch that the service polls for an owner.
@@ -437,16 +491,14 @@ def build_server(store):
         changes nothing.
         INSTRUCTIONS: give instructions when the owner needs to be told how to handle a wake. They
         guide the woken agent and approve nothing: a post, merge, push, deploy or contact still needs
-        its own approval. No tool edits a watch. To change its instructions or end time, add a
-        second watch under a new id, wait 2 minutes (longer for a source that polls slower: Watch
-        instructions in docs/operators-guide.md), then remove the old one, so no change is missed. A
-        change while both run wakes the owner twice.
-        Sibling disambiguation: watch_remove stops a watch; this adds one.
-        Returns: a preview envelope when unconfirmed, or the added watch without its cursor. A bad
-        argument, a taken id or a source this instance cannot serve is an error, never a preview.
+        its own approval.
+        Sibling disambiguation: watch_edit changes a watch, watch_remove stops one; this adds one.
+        Returns: a preview envelope when unconfirmed, or the added watch without its cursor. Both hold
+        now, what the source shows at this moment, or why it could not be read: check it is what you
+        mean to watch. A bad argument, a taken id or a source this instance cannot serve is an error.
         """
         instructions = clean_instructions(instructions)
-        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", watch_id):
+        if watch_id is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", watch_id):
             raise ValueError("watch id must be 1 to 64 characters of letters, digits, _ . : -")
         if source not in SOURCES:
             raise ValueError("unknown source: %s" % source)
@@ -489,12 +541,17 @@ def build_server(store):
         if source == "timer":
             timer.check_target(target, int(time.time()))
             _check_reset_by(target, owner, store)
-        try:
-            store.get(watch_id)
-        except KeyError:
-            pass
-        else:
-            raise ValueError("watch already exists: %s" % watch_id)
+            if once:
+                raise ValueError(ONCE_TIMER)
+        if days is not None:
+            expiry(days, 0)
+        if watch_id is not None:
+            try:
+                store.get(watch_id)
+            except KeyError:
+                pass
+            else:
+                raise ValueError("watch already exists: %s" % watch_id)
         reason = availability.unavailable(source, live=True)
         if reason is not None:
             raise ValueError("source %s is not available on this instance: %s. %s"
@@ -510,6 +567,8 @@ def build_server(store):
             elif cursor["next"] >= now + days * 86400:
                 raise ValueError("timer would end before its first tick: give more days")
             extra = {"timer": {"first_at": cursor["next"], "notes": timer.notes(target)}}
+        else:
+            extra = {"now": reading.look(source, target)}
         if not confirmed:
             return {
                 "confirmation_required": True,
@@ -517,11 +576,13 @@ def build_server(store):
                 "consequence": "The service will poll this source for this owner and wake them "
                                "by S2 whisper on each change.",
                 "target": {"watch_id": watch_id, "source": source, "owner": owner,
-                           "target": target, "days": days, "instructions": instructions},
+                           "target": target, "days": days, "instructions": instructions, "once": once},
                 **extra,
             }
+        if watch_id is None:
+            watch_id = "%s-%s" % (source, secrets.token_hex(4))
         watch = store.add(watch_id, source, target, owner, days=days, instructions=instructions,
-                          cursor=cursor, expires=expires)
+                          cursor=cursor, expires=expires, once=once)
         log.info("watch added id=%s source=%s owner=%s instructions_chars=%d", watch_id, source, owner,
                  len(instructions or ""))
         return {"added": public_watch(watch), **extra}
@@ -529,7 +590,66 @@ def build_server(store):
     # Python 3.13 strips docstring indentation, so the gap inside the phrase is any whitespace.
     watch_add.__doc__ = re.sub(r"one of the\s+served hosts", lambda _m: config.hosts_text(),
                                watch_add.__doc__, count=1)
-    mcp.tool(name="watch_add", annotations={"title": "Add Watch", "readOnlyHint": False})(watch_add)
+    mcp.tool(name="watch_add", annotations={"title": "Add Watch", "readOnlyHint": False})(off_loop(watch_add))
+
+    @mcp.tool(name="watch_edit", annotations={"title": "Edit Watch", "readOnlyHint": False})
+    def watch_edit(
+        watch_id: Annotated[str, Field(description="Watch id from watch_list")],
+        owner: Annotated[str, Field(description="Owner as " + owner_help() + "; must match the watch's owner")],
+        instructions: Annotated[str | None, Field(description="New instructions, at most 4000 characters, in place of the old ones. An empty string removes them. Omit to keep them. Never a credential.")] = None,
+        days: Annotated[float | None, Field(description="New end time, in days from now. 0 means it never ends, which a timer refuses. Omit to keep the end time.")] = None,
+        once: Annotated[bool | None, Field(description="True ends the watch after its next wake; False keeps it going. Omit to keep it as it is. Not for a timer.")] = None,
+        confirmed: Annotated[bool, Field(description="False returns a preview; True saves the change")] = False,
+    ) -> dict:
+        """Change a live watch in place: its instructions, its end time or whether it ends after one wake.
+
+        WHEN to use: when a watch should tell you something else or run longer or shorter. The watch keeps
+        its place, so nothing is missed and nothing is told twice. To watch another target, add another
+        watch.
+        WRITE GUARD: with confirmed=True the change is saved and the next wake shows it. Without
+        confirmed=True it returns a preview and changes nothing.
+        Sibling disambiguation: watch_tick moves a timer's next wake; watch_remove ends a watch; this
+        changes one that is live. A closed or stopped watch is refused.
+        Returns: a preview envelope with before and after when unconfirmed, or the edited watch.
+        """
+        try:
+            watch = store.get(watch_id)
+        except KeyError:
+            raise ValueError("no such watch: %s" % watch_id) from None
+        if watch["owner"] != owner:
+            raise ValueError("owner does not match: %s" % watch_id)
+        over = "this watch has ended: %s. Remove it and add a new one" % watch_id
+        if watch["closed"] or watch["stopped"]:
+            raise ValueError(over)
+        is_timer, changes = watch["source"] == "timer", {}
+        if instructions is not None:
+            changes["instructions"] = clean_instructions(instructions) if instructions != "" else None
+        if days is not None:
+            if days == 0 and is_timer:
+                raise ValueError("a timer always ends: give days above 0")
+            changes["expires"] = None if days == 0 else expiry(days, int(time.time()))
+            if is_timer and watch["cursor"]["next"] >= changes["expires"]:
+                raise ValueError("timer would end before its next tick: give more days")
+        if once is not None:
+            if is_timer:
+                raise ValueError(ONCE_TIMER)
+            changes["once"] = once
+        if not changes:
+            raise ValueError("nothing to change: give instructions, days or once")
+        if not confirmed:
+            return {
+                "confirmation_required": True,
+                "action": "edit watch",
+                "consequence": "The watch goes on from the same place with these values.",
+                "target": {"watch_id": watch_id, "owner": owner,
+                           "before": {name: watch[name] for name in changes}, "after": changes},
+            }
+        try:
+            edited = store.edit(watch_id, owner, changes)
+        except KeyError:
+            raise ValueError(over) from None
+        log.info("watch edited id=%s owner=%s fields=%s", watch_id, owner, ",".join(sorted(changes)))
+        return {"edited": public_watch(edited)}
 
     @mcp.tool(name="watch_tick", annotations={"title": "Answer Timer Tick", "readOnlyHint": False})
     def watch_tick(

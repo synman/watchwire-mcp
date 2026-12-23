@@ -4,10 +4,12 @@ Every tool, source, check kind and setting, in one place. For how the parts fit,
 
 ## Tools
 
-- `watch_sources` (read): lists the sources a watch can poll, and what each one that is not available here still needs.
+- `watch_sources` (read): says how to choose, lists the sources a watch can poll, and what each one that is not available here still needs.
 - `watch_list` (read): lists one owner's watches, with each watch's end time and saved instructions.
 - `watch_events` (read): lists recent watch events.
-- `watch_add` (write, requires `confirmed=True`): adds a watch. Optional `instructions`, at most 4000 characters, tell the woken agent how to handle what comes in. Optional `days` ends the watch; without it the watch never ends, except a `timer`, which ends after 30 days.
+- `watch_now` (read): shows what one watch sees right now, without moving its place. The same answer comes back for 60 seconds, so it is no poller.
+- `watch_add` (write, requires `confirmed=True`): adds a watch and shows what its source reads now. Omit `watch_id` to have one made. `once` true ends the watch after its first wake. Optional `instructions`, at most 4000 characters, tell the woken agent how to handle what comes in. Optional `days` ends the watch; without it the watch never ends, except a `timer`, which ends after 30 days.
+- `watch_edit` (write, requires `confirmed=True`): changes `instructions`, `days` or `once` on a live watch, which keeps its place. An empty `instructions` removes the text, and `days` 0 means no end.
 - `watch_tick` (write, requires `confirmed=True`): answers a `timer` tick. Optional `next_in` moves the next tick, `reason` says why in at most 200 characters, and `quiet` marks a tick that changed nothing.
 - `watch_remove` (write, requires `confirmed=True`): removes a watch and its stored events.
 - `watch_report` (write, requires `confirmed=True`): stores a node's process report, replacing the node's previous one. `node` is one of `WATCHWIRE_HOSTS`; `report` is an object of process name to `true` (up) or `false` (down), at most 128 entries, each name matching `[A-Za-z0-9._:-]{1,64}`, each value a real boolean. A bad entry is refused and names the first bad process.
@@ -150,12 +152,13 @@ Every setting is an environment variable. "Fed by the deploy" means you supply t
 
 ## Files
 
-- `watchwire_mcp/server.py`: MCP server, the seven tools and the admin-token gate
+- `watchwire_mcp/server.py`: MCP server, the nine tools and the admin-token gate
 - `watchwire_mcp/store.py`: SQLite store for watches, events and node process reports
 - `watchwire_mcp/poller.py`: polling loop and the readers it installs for `github` and `process`
 - `watchwire_mcp/engine.py`: the watch engine, which keeps one cursor per watch
 - `watchwire_mcp/watch.py`: the watch call helpers and the chat poll
 - `watchwire_mcp/mcpcall.py`: minimal streamable-HTTP client for other MCP servers
+- `watchwire_mcp/reading.py`: the one read behind `watch_now` and the `now` in a `watch_add` answer
 - `watchwire_mcp/digest.py`: the wake digest text
 - `watchwire_mcp/wake.py`: owner wake-up, with each watch's instructions
 - `watchwire_mcp/config.py`: environment-driven configuration and logging setup

@@ -277,7 +277,7 @@ def add(tmp_path):
     from watchwire_mcp import server
     from watchwire_mcp.store import Store
     store = Store(str(tmp_path / "w.db"))
-    return store, server.build_server(store)._tool_manager.get_tool("watch_add").fn
+    return store, server.build_server(store)._tool_manager.get_tool("watch_add").fn.__wrapped__
 
 
 OWNER = "a@node-b"

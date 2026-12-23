@@ -134,15 +134,9 @@ Rules: 1 to 4000 characters, no control characters except newline and tab, and n
 
 **Checking them.** The `watch_add` preview shows them before anything is saved. `watch_list` reads them back.
 
-**Changing them.** No tool edits a watch. To change the instructions or the end time with no gap:
+**Changing them.** Use `watch_edit`: see [Changing a watch](#changing-a-watch). An empty text removes them.
 
-1. Add a second watch with a new id, the same target, the new instructions and `days` counted from now.
-2. Wait until the old watch has polled once more. The new watch sets its starting point silently within about 15 s, so a change just before that is only the old one's to report. 2 minutes covers the sources that poll every 60 s. Wait 6 minutes for `presence` and `smoke_pack`, 16 for `crashlytics` and `venafi_certificate`, the `interval` plus 2 minutes for `azure`, `mcp` and a repository watch, and a chat's own `poll_seconds` plus a minute when it is longer (proof: `grep "^MIN_POLL" watchwire_mcp/adapters/*.py`; `watchwire_mcp/poller.py` `CHAT_POLL_SECONDS`).
-3. Remove the old watch. Its stored events are deleted with it, so read them with `watch_events` first if you still need them.
-
-A change that lands while both run wakes the owner twice. Handle it once.
-
-**Older stores and rollback.** The service adds the column to an existing store at start and logs `store column added: watches.instructions` once. Every watch already there reads back with no instructions, and its wakes are unchanged (proof: `tests/test_store.py::test_an_older_store_gains_the_column_and_keeps_its_rows`; `tests/test_wake.py::test_wake_without_instructions_is_unchanged`). An earlier build runs on the store with the column. It keeps the saved text and shows none of it (proof: `tests/test_store.py::test_older_code_can_still_write_to_a_store_with_the_column`).
+**Older stores and rollback.** The service adds the columns `instructions` and `once` to an existing store at start and logs `store column added: watches.<column>` once for each. Every watch already there reads back with no instructions, and its wakes are unchanged (proof: `tests/test_store.py::test_an_older_store_gains_the_column_and_keeps_its_rows`; `tests/test_wake.py::test_wake_without_instructions_is_unchanged`). An earlier build runs on the store with the column. It keeps the saved text and shows none of it, and it does not end a `once` watch after its first wake (proof: `tests/test_store.py::test_older_code_can_still_write_to_a_store_with_the_column`).
 
 ## Chat watches
 
@@ -358,6 +352,41 @@ A `github` watch with `kind` `repo` follows a whole repository. You do not need 
 
 A repository watch never closes by itself (proof: `tests/test_adapter_github_repo.py`).
 
+## Changing a watch
+
+`watch_edit` changes a live watch in place: its `instructions`, its end time as `days` from now, or `once`. The watch keeps its place, so nothing is missed and nothing is told twice. Fields you leave out stay as they are. `days` 0 means the watch never ends, which a timer refuses. The first call shows the old and new values, and `confirmed` true saves them (proof: `server.py` `watch_edit`; `store.py` `edit`; `tests/test_edit_now_once.py`).
+
+The target and the source cannot be edited, because a watch's place belongs to its target. A closed or stopped watch is refused. To change a target with no gap:
+
+1. Add a second watch with the new target.
+2. Wait until the old watch has polled once more. 2 minutes covers the sources that poll every 60 s. Wait 6 minutes for `presence` and `smoke_pack`, 16 for `crashlytics` and `venafi_certificate`, the `interval` plus 2 minutes for `azure`, `mcp` and a repository watch, and a chat's own `poll_seconds` plus a minute when it is longer (proof: `grep "^MIN_POLL" watchwire_mcp/adapters/*.py`; `watchwire_mcp/poller.py` `CHAT_POLL_SECONDS`).
+3. Remove the old watch. Its stored events go with it, so read them with `watch_events` first if you need them.
+
+A change that lands while both run can wake the owner twice. Handle it once.
+
+## Ending after one wake
+
+Give `once` true for "tell me when it is done". The first wake then holds one more line, and the watch is closed (proof: `poller.py` `_end_once`):
+
+```
+CLOSED release-done src=github :: ended after its first wake, as asked
+```
+
+- A wake that did not reach you does not end it. It is sent again.
+- A line about the reading itself does not end it: a node's report going stale, or an `azure` or `mcp` call that fails or comes back. You still wait for the change (proof: `engine.py` `_poll_one`, `health`).
+- A timer takes no `once`. Use `after` or `at` for a single wake.
+
+## Seeing what a watch sees now
+
+A watch says nothing until something changes, so you cannot tell a quiet watch from one that looks at the wrong thing. Two places show the reading at once (proof: `watchwire_mcp/reading.py` `look`):
+
+- `watch_add` returns `now` in its preview and in its answer.
+- `watch_now` shows it for a watch you already have.
+
+`now` holds `read_at` with one of three things: `value` and `notes`, or `error` when the source could not be read, or `pending` when it took over 8 seconds. An `error` does not refuse the watch. Read the notes: they say when the record is closed already, or when your condition is true already, because a watch wakes you on a change and not for the state it starts in.
+
+A chat shows the messages of the last 24 hours that would have woken you, at most 20. A timer shows its schedule in `watch_now`. The value is cut at 1500 characters, and long key-like text is masked. A reading never moves the watch's place. The same answer comes back for 60 seconds, so looking again and again is no way to poll.
+
 ## Timers
 
 A `timer` watch wakes you when time passes. It reads nothing and needs no setup.
@@ -418,7 +447,7 @@ An instance lists and accepts only the sources it can serve: `process` and `time
 
 - `watch_list` (owner, optional `state` of `active`, `closed`, `stopped` or `all`, default `active`; `limit` 1 to 200, default 50). Each watch shows its target, end time and saved instructions, never its cursor. A timer also shows `timer`: when it fires next, its ticks, quiet run and reason. Proof: `server.py` `watch_list`.
 - `watch_events` (`watch_id`, optional `since`, `limit` 1 to 200, default 20). Returns events with a sequence above `since`, `next_seq` and `truncated`. Proof: `server.py` `watch_events`; `store.py` `events`.
-- **Gap: no tool reads a node's stored report or a check's current state.** The service reads the report only inside its own process adapter (`poller.py` `patch_process`). The seven tools are `watch_sources`, `watch_list`, `watch_events`, `watch_add`, `watch_tick`, `watch_remove` and `watch_report`, and none returns a report (proof: `server.py` tool definitions; `grep get_report watchwire_mcp/server.py` finds nothing). A change is visible only as a wake or an event.
+- `watch_now` (`watch_id`). One reading of the source now. For a process watch that is the node's last stored report: which checks are down, which are up, or that the report is stale. Proof: `server.py` `watch_now`; `reading.py` `look`.
 
 ## Outside check
 
@@ -506,7 +535,7 @@ The pusher logs no per-check result. A check that reads false has no line of its
 - **At expiry** (watches added with `days` only) the next poll sends the `EXPIRED` line and closes the watch (proof: `engine.py` `_poll_one`; for chat, `poller.py` `step`). The node's check list drops the watch's checks at the next push, because `node_checks` counts only active, unexpired watches (proof: `store.py` `node_checks`).
 - **A closed watch stays in the store** until it is removed. `watch_list` with `state` `closed` shows it (proof: `store.py` `STATE_SQL`).
 - **Re-adding an expired watch needs a new id or a removal first.** `watch_add` refuses an existing id with `watch already exists: <id>`, and a closed watch still exists (proof: `server.py` `watch_add`; `store.py` `get`). Remove the old one with `watch_remove`, which needs the owner to match and deletes its events.
-- **The `CLOSED` line comes only from a record that ends.** Four adapters report a record as closed when it ends: `github` (pull request state `closed`, or issue state `closed` on an issue watch), `jira` (status category `done`), `servicenow` (`active` false) and `stash` (state in `CLOSED_STATES`). The `process` adapter always reports `closed: False`, so a process watch ends only by `EXPIRED` (when it was added with `days`) or by `watch_remove` (proof: `grep -n closed watchwire_mcp/adapters/*.py`).
+- **The `CLOSED` line comes from a record that ends, or from a `once` watch after its first wake.** Four adapters report a record as closed when it ends: `github` (pull request state `closed`, or issue state `closed` on an issue watch), `jira` (status category `done`), `servicenow` (`active` false) and `stash` (state in `CLOSED_STATES`). The `process` adapter always reports `closed: False`, so a process watch ends only by `EXPIRED` (when it was added with `days`) or by `watch_remove` (proof: `grep -n closed watchwire_mcp/adapters/*.py`).
 
 ## Host agent routes
 

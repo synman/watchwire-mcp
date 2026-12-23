@@ -372,7 +372,9 @@ def test_an_older_store_gains_the_column_and_keeps_its_rows(tmp_path, caplog):
     assert again.get("new")["instructions"] == "do this"
     assert again.poll_set()["new"]["instructions"] == "do this"
     assert again.poll_set()["old"]["instructions"] is None
-    assert caplog.text.count("store column added") == 1
+    assert caplog.text.count("store column added: watches.once") == 1
+    assert caplog.text.count("store column added") == 2
+    assert again.get("old")["once"] is False and again.poll_set()["new"]["once"] is False
 
 
 def test_older_code_can_still_write_to_a_store_with_the_column(tmp_path):

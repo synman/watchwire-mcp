@@ -21,7 +21,7 @@ The words the other documents use.
 - **bearer**: the `Authorization: Bearer` header that every tool call needs. Its value is `WATCHWIRE_ADMIN_TOKEN`, or the `mcp-admin-token` entry of isaac's vault when that is unset, and no document carries the value (proof: `watchwire_mcp/server.py` `AdminTokenGate`).
 - **`changed`**: a check kind that is true while the files matched by a glob under `~/` are unchanged since the pusher's baseline. Its true-to-false edge wakes `Check <check> changed on <node>` (proof: `pusher/watch_push.py` `changed`; `watchwire_mcp/adapters/process.py` `diff`).
 - **check**: one named test that the pusher runs on its node. It has a `name`, a `kind` and the kind's fields (proof: `watchwire_mcp/checks.py` `validate_check`).
-- **confirmed**: the write guard on `watch_add`, `watch_tick`, `watch_remove` and `watch_report`. False returns a preview and changes nothing; true makes the change (proof: `server.py`).
+- **confirmed**: the write guard on `watch_add`, `watch_edit`, `watch_tick`, `watch_remove` and `watch_report`. False returns a preview and changes nothing; true makes the change (proof: `server.py`).
 - **days**: the optional lifetime of a watch, in days. Omitted means no expiry, except on a `timer`, which then ends after 30 days. It applies to every source, chat included (proof: `server.py` `watch_add`; `store.py` `add`).
 - **debounce**: the rule that holds a check's state until `bad_checks` runs in a row agree (proof: `pusher/watch_push.py` `debounce`).
 - **default_entry**: the vault setting that names the entry the pusher reads its bearer from, used only when `WATCHWIRE_ADMIN_TOKEN` is unset or blank. Unset, it names `bearer-token`, so set it to the name of the entry that holds the token (proof: `watchwire_mcp/mcpcall.py` `_bearer`).
@@ -43,6 +43,7 @@ The words the other documents use.
 - **`log_match`**: a check kind that is true when the last 64 KiB of a file under `~/` match `regex`. Its false-to-true edge wakes `Check <check> matched on <node>` (proof: `watchwire_mcp/checks.py` `KINDS`; `pusher/watch_push.py` `log_match`).
 - **name**: the identifier of a check. It matches `[A-Za-z0-9._:-]{1,64}` and is unique within a watch (proof: `checks.py` `NAME_RE`, `validate_checks`).
 - **node**: a served host, one of `HOSTS`, that runs a pusher and carries process checks (proof: `config.py` `HOSTS`).
+- **once**: a setting of a watch that ends it after its first wake, with a `CLOSED` line that says so (proof: `watchwire_mcp/poller.py` `_end_once`).
 - **owner**: the session that receives a watch's wakes. "The service owner" is something else: whoever runs the service, named by `WATCHWIRE_OWNER`. A watch's owner is written `session@host` with a served host (proof: `config.py` `owner_host_ok`).
 - **node-local probe**: a `probe` script that lives only on one pusher node, outside this repository, as a stopgap for a check no source serves. It cannot be requested through `watch_add`, and each one is listed in the register in `docs/operators-guide.md` Node-local probes.
 - **pending**: the state of a check name absent from a fresh report. It is neither down nor up and wakes nobody (proof: `watchwire_mcp/adapters/process.py` docstring).
