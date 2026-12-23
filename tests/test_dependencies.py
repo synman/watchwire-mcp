@@ -15,10 +15,20 @@ NOT_ON_AN_INDEX = {"vault_secrets", "node_whisper"}
 NOT_IMPORTED = set()
 
 
+# Directories that hold no code of this repository, skipped when the tree is walked.
+NOT_OURS = {"build", "dist", "node_modules", "__pycache__", "venv"}
+
+
 def tracked_python():
-    listed = subprocess.run(
-        ["git", "-C", str(ROOT), "ls-files", "*.py"], capture_output=True, text=True, check=True
-    ).stdout.split()
+    """The tracked Python files. A copy with no .git, such as a shipped tree, is walked instead."""
+    listed = []
+    if (ROOT / ".git").exists():
+        listed = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "*.py"], capture_output=True, text=True, check=True
+        ).stdout.split()
+    if not listed:
+        walked = [path.relative_to(ROOT) for path in sorted(ROOT.rglob("*.py"))]
+        listed = [str(p) for p in walked if not any(part in NOT_OURS or part.startswith(".") for part in p.parts[:-1])]
     assert len(listed) > 5
     return [Path(name) for name in listed if (ROOT / name).exists()]
 
