@@ -144,3 +144,37 @@ def test_bad_config_is_refused(tmp_path, bad):
     with pytest.raises(oc.ConfigError):
         make_config(tmp_path, **bad)
 
+
+
+def route_config(tmp_path, code, **over):
+    return make_config(tmp_path, routes=[{"url": "https://h.example/a", "code": code}], **over)
+
+
+@pytest.mark.parametrize("answer", [405, 406])
+def test_list_code_passes_on_each_member(tmp_path, answer):
+    cfg = route_config(tmp_path, [405, 406])
+    assert cycle(cfg, answer) == "up"
+
+
+def test_list_code_fails_on_a_third_code_with_the_list_in_the_message(tmp_path):
+    cfg = route_config(tmp_path, [405, 406], misses_to_alarm=1)
+    send = Sender(["w1"])
+    assert cycle(cfg, 502, send=send) == "down"
+    assert "https://h.example/a want 405 or 406 got 502" in send.bodies[0]
+
+
+def test_integer_code_keeps_its_exact_text(tmp_path):
+    cfg = route_config(tmp_path, 406, misses_to_alarm=1)
+    send = Sender(["w1"])
+    assert cycle(cfg, 406, send=send) == "up"
+    assert cycle(cfg, 502, send=send) == "down"
+    assert "https://h.example/a want 406 got 502" in send.bodies[0]
+    assert "want 406 or" not in send.bodies[0]
+
+
+@pytest.mark.parametrize("bad", ["406", [], [405, "406"], [405, True], True, 406.0, None])
+def test_bad_code_shape_is_refused_naming_the_route(tmp_path, bad):
+    with pytest.raises(oc.ConfigError) as exc:
+        route_config(tmp_path, bad)
+    assert "https://h.example/a" in str(exc.value)
+    assert "code must be an integer or a non-empty list of integers" in str(exc.value)

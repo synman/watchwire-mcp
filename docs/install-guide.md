@@ -19,7 +19,7 @@ Service host, for `deploy/deploy.sh`:
 
 - SSH to the service host by key, working non-interactively. Deploy uses `ssh -o BatchMode=yes` (proof: `deploy/deploy.sh` `remote`).
 - The systemd user manager, so `systemctl --user` works for the deploying user (proof: `deploy/deploy.sh` step "is watchwire-mcp-http.service installed").
-- A Python venv at `~/.virtualenvs/main/bin/python3`, or the path set in `WATCHWIRE_DEPLOY_PYTHON`, where `import mcp, uvicorn, starlette, pydantic` works. Deploy checks this first (proof: `deploy/deploy.sh` step "the shared venv imports"). The app needs `mcp>=1.27,<2`, `uvicorn` and `starlette` (proof: `pyproject.toml`).
+- A Python venv at `~/.virtualenvs/main/bin/python3`, or the path set in `WATCHWIRE_DEPLOY_PYTHON`, where `import mcp, uvicorn, starlette, pydantic` works. Deploy checks this first (proof: `deploy/deploy.sh` step "the shared venv imports"). The app needs `mcp>=1.27,<3`, `uvicorn` and `starlette` (proof: `pyproject.toml`).
 - The vault entry `mcp-admin-token` on the service host, readable by the unit's user. The service reads it at start and refuses to start without it (proof: `watchwire_mcp/server.py` `main`, `admin_token`; `deploy/watchwire-mcp.service` header). Name the entry only; do not paste its value into a session.
 - A git checkout of this app. Deploy ships the committed tree with `git archive`, never the working tree (proof: `deploy/deploy.sh` step 3).
 - The hostname the ingress serves the service at, set as `WATCHWIRE_DEPLOY_PUBLIC_HOST`. The unit gets it as `WATCHWIRE_PUBLIC_HOST` (proof: `deploy/watchwire-mcp.service`, `deploy/deploy.sh` step 4).
@@ -64,7 +64,7 @@ WATCHWIRE_DEPLOY_HOST=<ssh-destination> WATCHWIRE_DEPLOY_PUBLIC_HOST=<service-ho
 
 - `git status --short deploy/` must print nothing. Deploy refuses when `deploy/` differs from the commit (proof: `deploy/deploy.sh` local step).
 - `<sha>` is a hex commit id of 7 to 40 digits. A ref such as `HEAD` is refused, and deploy refuses unless `HEAD` is that commit (proof: `deploy/deploy.sh` lines that check `EXPECT`).
-- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.1.0) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
+- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.2.0) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
 
 What deploy does, in order (proof: `deploy/deploy.sh` header and steps):
 
@@ -185,7 +185,7 @@ The root `Dockerfile` builds an image with the service, the pusher and `gh`. It 
 5. Start a delivery agent on port 8792 of the same host. Without one the service runs and no wake arrives. `examples/wake_receiver.py` will do for a test, started with the same relay bearer in `WATCHWIRE_RELAY_BEARER`. The call it must answer is in [architecture.md](architecture.md#delivering-a-wake).
 6. Start the service: `docker compose up -d`.
 
-**Success signal:** `docker compose logs` holds `watchwire-mcp starting port=8791`, and `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/mcp` prints `406`.
+**Success signal:** `docker compose logs` holds `watchwire-mcp starting port=8791`, and `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/mcp` prints `406` on mcp 1.x or `405` on mcp 2.x.
 
 `network_mode: host` lets the service reach a delivery agent on the host's loopback, and keeps its own port on loopback. The secret names must be the setting names, because the service reads `/run/secrets/<setting>` (proof: `watchwire_mcp/config.py` `load_secret_files`). For `github` watches add a third secret with the target `GH_TOKEN`.
 
@@ -197,7 +197,7 @@ The service listens on loopback, so a pusher or an agent on another machine need
 
 Forward the `Authorization` header unchanged. How an agent connects is in the [README](../README.md#use-it-from-an-agent).
 
-**Success signal:** `curl -s -o /dev/null -w '%{http_code}' https://<service-host>/mcp` prints `406` from the other machine.
+**Success signal:** `curl -s -o /dev/null -w '%{http_code}' https://<service-host>/mcp` prints `406` on mcp 1.x or `405` on mcp 2.x from the other machine.
 
 ## Upgrade
 

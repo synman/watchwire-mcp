@@ -2,6 +2,8 @@
 
 import os
 import re
+import urllib.error
+import urllib.request
 
 import pytest
 import yaml
@@ -57,10 +59,10 @@ def service(compose):
 def test_pyproject_packages_only_watchwire_mcp():
     # The image copies pusher/ beside watchwire_mcp/; without an explicit find rule,
     # setuptools sees two top-level packages and `pip install .` fails the build.
-    import tomllib
-    with open(os.path.join(APP_DIR, "pyproject.toml"), "rb") as fh:
-        project = tomllib.load(fh)
-    assert project["tool"]["setuptools"]["packages"]["find"]["include"] == ["watchwire_mcp*"]
+    with open(os.path.join(APP_DIR, "pyproject.toml"), encoding="utf-8") as fh:
+        text = fh.read()
+    find = re.search(r"^\[tool\.setuptools\.packages\.find\]\n(.*?)(?=^\[|\Z)", text, re.S | re.M)
+    assert find and re.search(r'^include = \["watchwire_mcp\*"\]$', find.group(1), re.M)
 
 
 def test_dockerfile_copies_the_pusher():
@@ -141,10 +143,39 @@ def test_state_volume_maps_host_state_to_data(service):
     assert service["volumes"] == ["/data/watchwire/state:/data"]
 
 
-def test_healthcheck_passes_only_on_406_from_the_local_mcp_path(service):
+def test_healthcheck_passes_only_on_405_or_406_from_the_local_mcp_path(service):
     code = service["healthcheck"]["test"][-1]
     assert "http://127.0.0.1:8793/mcp" in code
-    assert "sys.exit(0 if x.code == 406 else 1)" in code
+    assert "sys.exit(0 if x.code in (405, 406) else 1)" in code
+
+
+def probe_exit(service, monkeypatch, fake):
+    """Run the healthcheck's python source with urlopen stubbed; return its exit code."""
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    try:
+        exec(service["healthcheck"]["test"][-1], {})
+    except SystemExit as exit_:
+        return exit_.code
+    raise AssertionError("healthcheck returned without exiting")
+
+
+@pytest.mark.parametrize("status, expected", [(405, 0), (406, 0), (404, 1), (421, 1), (500, 1)])
+def test_healthcheck_exits_0_only_on_405_or_406_http_errors(service, monkeypatch, status, expected):
+    def fake(url, timeout=None):
+        raise urllib.error.HTTPError(url, status, "status", {}, None)
+
+    assert probe_exit(service, monkeypatch, fake) == expected
+
+
+def test_healthcheck_exits_1_on_a_200_answer(service, monkeypatch):
+    assert probe_exit(service, monkeypatch, lambda url, timeout=None: object()) == 1
+
+
+def test_healthcheck_exits_1_on_a_url_error(service, monkeypatch):
+    def fake(url, timeout=None):
+        raise urllib.error.URLError("refused")
+
+    assert probe_exit(service, monkeypatch, fake) == 1
 
 
 def test_dockerfile_installs_gh():

@@ -32,6 +32,25 @@ class ConfigError(Exception):
     pass
 
 
+def is_code(value):
+    return type(value) is int
+
+
+def valid_code(value):
+    """A status code, or a non-empty list of them. A bool is not a code, though Python counts it as an int."""
+    if isinstance(value, list):
+        return bool(value) and all(is_code(c) for c in value)
+    return is_code(value)
+
+
+def accepts(want, got):
+    return got in want if isinstance(want, list) else got == want
+
+
+def want_text(want):
+    return " or ".join(str(c) for c in want) if isinstance(want, list) else str(want)
+
+
 def load_config(path):
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as fh:
@@ -45,8 +64,11 @@ def load_config(path):
     routes = raw["routes"]
     if not isinstance(routes, list) or not routes or not all(
             isinstance(r, dict) and isinstance(r.get("url"), str) and r["url"].startswith("https://")
-            and isinstance(r.get("code"), int) for r in routes):
-        raise ConfigError("routes must be a non-empty list of {url: https://..., code: int}")
+            for r in routes):
+        raise ConfigError("routes must be a non-empty list of {url: https://..., code: int or list of int}")
+    for r in routes:
+        if not valid_code(r.get("code")):
+            raise ConfigError("route %s: code must be an integer or a non-empty list of integers" % r["url"])
     control = raw["control"]
     if not (isinstance(control, dict) and isinstance(control.get("host"), str) and control["host"]
             and isinstance(control.get("port"), int)):
@@ -158,8 +180,8 @@ def run_once(config, run=subprocess.run, connect=socket.create_connection, send=
     sender = send or (lambda body: send_whisper(config, body, run=run))
     state = load_state(config["state_path"])
     readings = [(r["url"], r["code"], route_code(r["url"], run=run)) for r in config["routes"]]
-    bad = [(url, want, got) for url, want, got in readings if got != want]
-    detail = "; ".join("%s want %d got %d" % item for item in bad)
+    bad = [(url, want, got) for url, want, got in readings if not accepts(want, got)]
+    detail = "; ".join("%s want %s got %d" % (url, want_text(want), got) for url, want, got in bad)
     if not bad:
         verdict = "up"
         if state["down"]:

@@ -2,7 +2,7 @@
   "_note": "Copy outside the repo. Routes are the watched host's public routes with their expected codes. The control is a host:port on the same network path that is not the watched host; when it fails this node is offline and nothing alarms.",
   "label": "service host",
   "routes": [
-    {"url": "https://<service-host>/mcp", "code": 406},
+    {"url": "https://<service-host>/mcp", "code": [405, 406]},
     {"url": "https://<service-host>/api/federation/status", "code": 200}
   ],
   "control": {"host": "<proxy-or-other-host-on-the-same-path>", "port": 3128},

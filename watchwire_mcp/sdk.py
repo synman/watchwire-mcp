@@ -27,7 +27,7 @@ def make_server(name, instructions, version):
     """A server named name, with its version set, on either SDK."""
     if SDK_MAJOR == 2:
         logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
-        return _Server(name, instructions=instructions, version=version)
+        return _Server(name, instructions=instructions, version=version, subscriptions=False)
     mcp = _Server(name, instructions=instructions, stateless_http=True)
     mcp._mcp_server.version = version
     return mcp

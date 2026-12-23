@@ -27,7 +27,7 @@ git clone <this repository> watchwire-mcp
 cd watchwire-mcp
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "mcp>=1.27,<2" uvicorn starlette
+pip install "mcp>=1.27,<3" uvicorn starlette
 ```
 
 Run everything from this directory. The app does not have to be installed as a package.
@@ -113,7 +113,7 @@ Everything watchwire uses that is not in this repository. The first table is all
 | Always needed | Used for | Proof |
 |---|---|---|
 | Python 3.10 or newer | the service and the pusher | `pyproject.toml` `requires-python` |
-| `mcp>=1.27,<2` | the MCP server | `pyproject.toml` `dependencies` |
+| `mcp>=1.27,<3` | the MCP server | `pyproject.toml` `dependencies` |
 | `uvicorn`, `starlette` | the HTTP listener | `pyproject.toml` `dependencies` |
 | `pydantic` 2 | tool argument descriptions; `mcp` installs it | `watchwire_mcp/server.py` |
 | a delivery agent | hands each wake to a session; `examples/wake_receiver.py` stands in for a first try | [architecture](docs/architecture.md) |

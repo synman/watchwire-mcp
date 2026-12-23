@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from contextlib import closing
 import pytest
 import uvicorn
 from mcp import ClientSession
+from starlette.testclient import TestClient
 
 import sdk_names
 from watchwire_mcp import mcpcall, sdk, server
@@ -249,7 +251,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.1.0"
+    assert sdk_names.server_version(mcp) == "0.2.0"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]
@@ -286,3 +288,98 @@ def test_build_server_fails_loudly_when_no_tools_are_registered(store, monkeypat
     monkeypatch.setattr(server.sdk, "registered_tools", lambda mcp: {})
     with pytest.raises(RuntimeError, match="registered no tools"):
         server.build_server(store)
+
+
+HOST = "watch.example.test"
+ACCEPT = "application/json, text/event-stream"
+META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "port-test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {}}
+LISTEN = {"notifications": {"toolsListChanged": True}}
+
+
+@pytest.fixture
+def mount(store, monkeypatch):
+    """The server and its HTTP app with the admin gate, the way the service runs them."""
+    monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", HOST)
+    mcp = server.build_server(store)
+    return mcp, server.build_http_app(mcp, server.AdminTokenGate(TOKEN_HASH))
+
+
+def post(client, method, params, protocol, request_id=1):
+    """A JSON-RPC POST to /mcp, sent as a 2025-03-26 request or as a 2026-07-28 request with no token."""
+    headers = {"Accept": ACCEPT, "Host": HOST}
+    if protocol == "2026":
+        headers.update({"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method})
+        params = dict(params, _meta=META)
+    else:
+        headers["MCP-Protocol-Version"] = "2025-03-26"
+    body = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+    return client.post("/mcp", json=body, headers=headers)
+
+
+def post_within(seconds, send):
+    """send() run on a thread; fails the test if it has not returned within seconds (a held stream never returns)."""
+    box = {}
+    thread = threading.Thread(target=lambda: box.update(answer=send()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), "request held the connection open past %s seconds" % seconds
+    return box["answer"]
+
+
+def assert_listen_refused(answer):
+    if sdk.SDK_MAJOR == 2:
+        assert answer.headers["content-type"].startswith("application/json")
+        assert answer.json()["error"]["code"] == -32601
+    else:
+        assert not (answer.status_code == 200 and "text/event-stream" in answer.headers["content-type"])
+
+
+def test_bare_get_on_the_mount_answers_406_on_1x_and_405_on_2x(mount):
+    with TestClient(mount[1]) as client:
+        answer = client.get("/mcp", headers={"Host": HOST, "Accept": ""})
+    assert answer.status_code == (405 if sdk.SDK_MAJOR == 2 else 406)
+
+
+def test_tokenless_subscriptions_listen_opens_no_stream(mount):
+    with TestClient(mount[1]) as client:
+        answer = post_within(5, lambda: post(client, "subscriptions/listen", LISTEN, "2026"))
+    assert_listen_refused(answer)
+
+
+def test_hundred_tokenless_subscriptions_listen_posts_are_each_refused_and_none_holds_open(mount):
+    with TestClient(mount[1]) as client:
+        for i in range(100):
+            answer = post_within(5, lambda: post(client, "subscriptions/listen", LISTEN, "2026", request_id=i))
+            assert_listen_refused(answer)
+
+
+@pytest.mark.parametrize("protocol", ["2025", "2026"])
+def test_tokenless_watch_list_is_refused_and_its_body_does_not_run(mount, monkeypatch, protocol):
+    mcp, http = mount
+    runs = []
+    real_list = Store.list
+
+    def spy(self, *args, **kwargs):
+        runs.append(1)
+        return real_list(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "list", spy)
+    raw(mcp, "watch_list")(OWNER, state="all", limit=10)
+    assert len(runs) == 1, "the spy must count a real run of the body"
+    with TestClient(http) as client:
+        answer = post(client, "tools/call", {"name": "watch_list", "arguments": {"owner": OWNER}}, protocol)
+    assert len(runs) == 1
+    if sdk.SDK_MAJOR == 2 or protocol == "2025":
+        assert answer.status_code == 403
+        assert answer.json()["error"]["code"] == -32001
+    else:
+        assert answer.status_code in (400, 403)
+
+
+def test_pyproject_version_equals_the_server_version(store):
+    with open(os.path.join(APP_DIR, "pyproject.toml"), encoding="utf-8") as handle:
+        project = re.search(r"^\[project\]\n(.*?)(?=^\[|\Z)", handle.read(), re.S | re.M).group(1)
+    version = re.search(r'^version = "([^"]+)"$', project, re.M).group(1)
+    assert sdk_names.server_version(server.build_server(store)) == version

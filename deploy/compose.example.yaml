@@ -40,7 +40,7 @@ services:
         - CMD
         - python
         - -c
-        - "import sys, urllib.request as r, urllib.error as e\ntry:\n    r.urlopen('http://127.0.0.1:8793/mcp', timeout=3)\n    sys.exit(1)\nexcept e.HTTPError as x:\n    sys.exit(0 if x.code == 406 else 1)\nexcept Exception:\n    sys.exit(1)\n"
+        - "import sys, urllib.request as r, urllib.error as e\ntry:\n    r.urlopen('http://127.0.0.1:8793/mcp', timeout=3)\n    sys.exit(1)\nexcept e.HTTPError as x:\n    sys.exit(0 if x.code in (405, 406) else 1)\nexcept Exception:\n    sys.exit(1)\n"
       interval: 30s
       timeout: 5s
       retries: 3
