@@ -433,6 +433,8 @@ This works for any job that writes one JSON-lines file per run, whose last line 
 
 It wakes once when the suite goes from under the limit to over it, and again only after a run back under it. A suite already over the limit when the watch starts wakes nobody until then. `where` leaves out failed runs. A run of a few tests counts as a run, so it can re-arm the check: if the timing line says how many tests ran, put that in `where` too. Machine load slows a run, so set the limit well above the usual time.
 
+A `json_above` check never wakes for a number it cannot read. A missing file, a missing key, a `null` and a value that is not a number all read as false, the same as a number under the limit (proof: `pusher/watch_push.py` `json_above`, "none usable is False"). So when the file itself going missing or stale is a fault, add a `heartbeat_file` check on the same path to the same watch, with `stale_after` set to how old the file may get.
+
 The pusher on that node must be at a version that knows `json_above`. An older one reports the check false, so it never wakes.
 
 ## Configurable hosts and paths
