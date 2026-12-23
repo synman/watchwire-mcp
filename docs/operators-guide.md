@@ -107,7 +107,7 @@ Every wake costs the woken agent a turn and a reply, so a check goes false only 
 
 - A state that comes and goes in normal work is not a fault. A worker that is busy, compacting or near its context limit is working. A check on such a state wakes its owner many times a day for nothing.
 - Keep the watch's instructions to a line or two. Every wake carries them in full.
-- If the first few wakes need no action, the check is wrong. Take the watch down or change the check at once, with `watch_edit`. Closing the wakes one by one fixes nothing.
+- If the first few wakes need no action, the check is wrong. Take the watch down at once with `watch_remove`, and add it again only with checks that pass this test. `watch_edit` changes the instructions and the end time, never the checks. Closing the wakes one by one fixes nothing.
 - Before a watch goes live, read what it sees with `watch_now` and ask what would make each check flip in an hour of normal work.
 
 ## Watch instructions
