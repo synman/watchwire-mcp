@@ -1,0 +1,930 @@
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "pusher"))
+
+import watch_push  # noqa: E402
+from watchwire_mcp import checks  # noqa: E402
+
+
+def done(code, stdout=""):
+    return subprocess.CompletedProcess(args=[], returncode=code, stdout=stdout)
+
+
+class FakeClient:
+    instances = []
+    error = None
+    answer = {"stored": {}, "checks": []}
+
+    def __init__(self, url):
+        self.url = url
+        self.calls = []
+        FakeClient.instances.append(self)
+
+    def call(self, tool, args):
+        self.calls.append((tool, args))
+        if FakeClient.error is not None:
+            raise FakeClient.error
+        return FakeClient.answer
+
+
+@pytest.fixture(autouse=True)
+def reset_fake_client():
+    FakeClient.instances = []
+    FakeClient.error = None
+    FakeClient.answer = {"stored": {}, "checks": []}
+
+
+def tmux(name, session="s"):
+    return {"name": name, "kind": "tmux_session", "session": session}
+
+
+def answer(*checks):
+    return {"stored": {"node": "node-a"}, "checks": list(checks)}
+
+
+def config(**overrides):
+    data = {"node": "node-a", "url": "u", "interval": 60, "bad_checks": 2}
+    data.update(overrides)
+    return data
+
+
+def new_state():
+    return watch_push.new_state()
+
+
+def test_a_new_pusher_starts_with_no_checks_fail_counts_or_baselines():
+    assert watch_push.new_state() == {"checks": [], "fails": {}, "baselines": {}, "pushed": False, "settled": set()}
+
+
+def write_json(tmp_path, name, data):
+    path = tmp_path / name
+    path.write_text(json.dumps(data))
+    return str(path)
+
+
+def write_config(tmp_path, **overrides):
+    data = {"node": "node-a", "url": "https://example.invalid/watchwire-mcp"}
+    data.update(overrides)
+    return write_json(tmp_path, "pusher.json", data)
+
+
+def run_ok(args, **kw):
+    return done(0)
+
+
+def run_fail(args, **kw):
+    return done(1)
+
+
+def test_tmux_true_and_false_use_argument_list():
+    seen = []
+
+    def run_seen(args, **kw):
+        seen.append(args)
+        return done(0)
+
+    assert watch_push.tmux_session("agent-a", run=run_seen) is True
+    assert seen == [["tmux", "has-session", "-t", "agent-a"]]
+    assert watch_push.tmux_session("agent-a", run=lambda a, **k: done(1)) is False
+
+
+def test_tmux_missing_binary_is_false():
+    def run_missing(args, **kw):
+        raise FileNotFoundError("tmux")
+
+    assert watch_push.tmux_session("agent-a", run=run_missing) is False
+
+
+def test_process_true_false_and_self_exclusion():
+    own = os.getpid()
+    out = "%d python watch_push.py --config x\n4242 /usr/bin/node worker-match\n" % own
+    assert watch_push.process("worker-match", run=lambda a, **k: done(0, out), self_pid=own) is True
+    assert watch_push.process("absent-proc", run=lambda a, **k: done(0, out), self_pid=own) is False
+
+
+def test_process_excludes_own_pid_and_ps_call():
+    own = 999
+    out = "%d python watch_push.py needle\n%d ps -axo pid=,command= needle\n" % (own, 1000)
+    assert watch_push.process("needle", run=lambda a, **k: done(0, out), self_pid=own) is False
+
+
+def test_process_ps_failure_is_false():
+    assert watch_push.process("x", run=lambda a, **k: done(1, "")) is False
+
+
+def test_heartbeat_true_false_and_missing(tmp_path):
+    path = tmp_path / "hb.json"
+    path.write_text("{}")
+    mtime = os.path.getmtime(path)
+    assert watch_push.heartbeat_file(str(path), 300, now=lambda: mtime + 10) is True
+    assert watch_push.heartbeat_file(str(path), 300, now=lambda: mtime + 301) is False
+    assert watch_push.heartbeat_file(str(tmp_path / "none"), 300, now=lambda: mtime) is False
+
+
+def test_debounce_two_failures_flip_and_one_pass_resets():
+    fails = {}
+    assert watch_push.debounce(fails, "n", False, 2) is True
+    assert watch_push.debounce(fails, "n", False, 2) is False
+    assert watch_push.debounce(fails, "n", True, 2) is True
+    assert watch_push.debounce(fails, "n", False, 2) is True
+
+
+def test_first_cycle_pushes_empty_report_and_stores_returned_list():
+    state = new_state()
+    FakeClient.answer = answer(tmux("agent-a"))
+    report = watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert report == {}
+    assert FakeClient.instances[-1].calls == [
+        ("watch_report", {"node": "node-a", "report": {}, "confirmed": True})
+    ]
+    assert state["checks"] == [tmux("agent-a")]
+
+
+def test_next_cycle_runs_the_returned_checks_and_reports_them():
+    state = new_state()
+    FakeClient.answer = answer(tmux("agent-a"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    report = watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert report == {"agent-a": True}
+    assert FakeClient.instances[-1].calls[-1] == (
+        "watch_report", {"node": "node-a", "report": {"agent-a": True}, "confirmed": True})
+
+
+def test_changed_returned_list_is_used_on_the_following_cycle():
+    state = new_state()
+    FakeClient.answer = answer(tmux("agent-a"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    FakeClient.answer = answer(tmux("other"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    report = watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert report == {"other": True}
+
+
+def test_failed_push_keeps_previous_list(caplog):
+    caplog.set_level(logging.INFO)
+    state = {"checks": [tmux("agent-a")], "fails": {}}
+    FakeClient.error = OSError("down")
+    report = watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert report == {"agent-a": True}
+    assert state["checks"] == [tmux("agent-a")]
+    assert "pushed=False" in caplog.text
+    assert watch_push.push("n", "u", {}, client_factory=FakeClient) is None
+
+
+def test_non_list_checks_answer_keeps_old_list(caplog):
+    caplog.set_level(logging.INFO)
+    state = {"checks": [tmux("agent-a")], "fails": {}}
+    FakeClient.answer = {"stored": {}, "checks": "not a list"}
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert state["checks"] == [tmux("agent-a")]
+    assert "bad check list from service" in caplog.text
+
+
+def test_empty_returned_list_gives_empty_report():
+    state = new_state()
+    FakeClient.answer = answer(tmux("agent-a"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    FakeClient.answer = answer()
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    report = watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert report == {}
+    assert state["checks"] == []
+
+
+def test_returned_check_with_bad_shape_and_good_name_is_false_without_debounce():
+    state = new_state()
+    FakeClient.answer = answer({"name": "weird", "kind": "tmux_session"})
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    report = watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert report == {"weird": False}
+    assert "weird" not in state["fails"]
+
+
+def test_returned_item_with_no_usable_name_is_skipped(caplog):
+    caplog.set_level(logging.INFO)
+    state = new_state()
+    FakeClient.answer = answer({"kind": "tmux_session", "session": "s"},
+                               {"name": "bad name!", "kind": "tmux_session", "session": "s"},
+                               tmux("ok"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert [check["name"] for check in state["checks"]] == ["ok"]
+    assert "skipped 2 check items with no usable name" in caplog.text
+
+
+def test_names_leaving_the_list_drop_their_debounce_count():
+    state = {"checks": [tmux("agent-a"), tmux("gone")], "fails": {"gone": 1}}
+    FakeClient.answer = answer(tmux("agent-a"))
+    watch_push.run_cycle(config(), state, run=run_fail, client_factory=FakeClient)
+    assert "gone" not in state["fails"]
+    assert [check["name"] for check in state["checks"]] == ["agent-a"]
+
+
+def test_debounce_still_needs_two_failures_for_a_runnable_check():
+    state = {"checks": [tmux("agent-a")], "fails": {}}
+    FakeClient.answer = answer(tmux("agent-a"))
+    first = watch_push.run_cycle(config(), state, run=run_fail, client_factory=FakeClient)
+    second = watch_push.run_cycle(config(), state, run=run_fail, client_factory=FakeClient)
+    assert first == {}
+    assert second == {"agent-a": False}
+
+
+def test_a_settled_up_name_holds_through_one_failure():
+    state = new_state()
+    state["checks"] = [tmux("agent-a")]
+    FakeClient.answer = answer(tmux("agent-a"))
+    assert watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient) == {"agent-a": True}
+    assert state["settled"] == {"agent-a"}
+    assert watch_push.run_cycle(config(), state, run=run_fail, client_factory=FakeClient) == {"agent-a": True}
+    assert watch_push.run_cycle(config(), state, run=run_fail, client_factory=FakeClient) == {"agent-a": False}
+
+
+def test_restart_flap_never_reports_a_down_check_as_up():
+    state = new_state()
+    state["checks"] = [tmux("agent-a")]
+    FakeClient.answer = answer(tmux("agent-a"))
+    reports = [watch_push.run_cycle(config(), state, run=run_fail, client_factory=FakeClient)
+               for _ in range(3)]
+    assert reports == [{}, {"agent-a": False}, {"agent-a": False}]
+
+
+def test_debounce_with_settled_set_leaves_an_unsettled_first_failure_out():
+    settled = set()
+    assert watch_push.debounce({}, "n", False, 2, settled=settled) is None
+    assert watch_push.debounce({"n": 1}, "n", False, 2, settled=settled) is False
+    assert watch_push.debounce({}, "n", False, 2) is True
+
+
+def test_names_leaving_the_list_drop_their_settled_mark():
+    state = {"checks": [tmux("agent-a"), tmux("gone")], "fails": {"gone": 1}, "settled": {"gone", "agent-a"}}
+    FakeClient.answer = answer(tmux("agent-a"))
+    watch_push.run_cycle(config(), state, run=run_fail, client_factory=FakeClient)
+    assert "gone" not in state["settled"]
+    assert "agent-a" in state["settled"]
+
+
+def test_load_config_refuses_a_checks_key(tmp_path):
+    path = write_config(tmp_path, checks=[tmux("agent-a")])
+    with pytest.raises(watch_push.ConfigError, match="checks now come from the service"):
+        watch_push.load_config(path)
+
+
+def test_dry_run_with_checks_prints_names_and_booleans_and_makes_no_client(tmp_path, monkeypatch, capsys):
+    config_path = write_config(tmp_path)
+    checks_path = write_json(tmp_path, "checks.json", [
+        {"name": "up", "kind": "tmux_session", "session": "a"},
+        {"name": "down", "kind": "tmux_session", "session": "b"},
+    ])
+    monkeypatch.setattr(watch_push, "Client", FakeClient)
+    monkeypatch.setattr(watch_push.subprocess, "run",
+                        lambda args, **k: done(0 if args[-1] == "a" else 1))
+    assert watch_push.main(["--config", config_path, "--once", "--dry-run", "--checks", checks_path]) == 0
+    assert capsys.readouterr().out == "up true\ndown false\n"
+    assert FakeClient.instances == []
+
+
+def test_dry_run_without_checks_exits_2(tmp_path, capsys):
+    config_path = write_config(tmp_path)
+    assert watch_push.main(["--config", config_path, "--once", "--dry-run"]) == 2
+    assert "config error: --dry-run needs --checks FILE" in capsys.readouterr().err
+
+
+def test_checks_without_dry_run_exits_2(tmp_path, capsys):
+    config_path = write_config(tmp_path)
+    checks_path = write_json(tmp_path, "checks.json", [tmux("agent-a")])
+    assert watch_push.main(["--config", config_path, "--once", "--checks", checks_path]) == 2
+    assert "config error: --checks needs --dry-run" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", [
+    {"name": "a", "kind": "tmux_session", "session": "s"},
+    [],
+    [{"name": "bad name!", "kind": "tmux_session", "session": "s"}],
+    [tmux("a"), tmux("a", "t")],
+    [{"name": "a", "kind": "heartbeat_file", "path": "/x", "max_age": 5}],
+    [{"name": "a", "kind": "process", "match": ""}],
+    [{"name": "a", "kind": "heartbeat_file", "path": "~/x", "max_age": True}],
+])
+def test_bad_checks_file_exits_2(tmp_path, capsys, bad):
+    config_path = write_config(tmp_path)
+    checks_path = write_json(tmp_path, "checks.json", bad)
+    assert watch_push.main(["--config", config_path, "--once", "--dry-run", "--checks", checks_path]) == 2
+    err = capsys.readouterr().err
+    assert "config error:" in err
+    assert "bad name!" not in err
+
+
+def test_bad_config_exits_2(tmp_path, capsys):
+    no_node = write_json(tmp_path, "nonode.json", {"url": "u"})
+    assert watch_push.main(["--config", no_node, "--once"]) == 2
+    with_checks = write_config(tmp_path, checks=[tmux("agent-a")])
+    assert watch_push.main(["--config", with_checks, "--once"]) == 2
+    assert "config error:" in capsys.readouterr().err
+
+
+def test_process_check_excludes_pusher_own_line_via_main_path(tmp_path, monkeypatch, capsys):
+    config_path = write_config(tmp_path)
+    checks_path = write_json(tmp_path, "checks.json", [
+        {"name": "me", "kind": "process", "match": "watch_push"}])
+    own = os.getpid()
+    out = "%d python watch_push.py --config x\n" % own
+    monkeypatch.setattr(watch_push.subprocess, "run", lambda a, **k: done(0, out))
+    assert watch_push.main(["--config", config_path, "--once", "--dry-run", "--checks", checks_path]) == 0
+    assert capsys.readouterr().out == "me false\n"
+
+
+def test_push_exception_logs_type_only_and_loop_continues(caplog):
+    caplog.set_level(logging.INFO)
+    FakeClient.error = ValueError("secret detail must not appear")
+    state = new_state()
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert len(FakeClient.instances) == 2
+    text = caplog.text
+    assert "ValueError" in text
+    assert "secret detail" not in text
+
+
+def test_log_line_carries_counts_and_never_a_name(caplog):
+    caplog.set_level(logging.INFO)
+    state = new_state()
+    FakeClient.answer = answer(tmux("secretname", "secretsession"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    text = caplog.text
+    assert "checks=1 true=1 false=0 pushed=True" in text
+    assert "checks changed: now 1" in text
+    assert "secretname" not in text
+    assert "secretsession" not in text
+
+
+@pytest.mark.parametrize("check", [
+    {"name": "a", "kind": "tmux_session", "session": ""},
+    {"name": "a", "kind": "process", "match": ""},
+    {"name": "a", "kind": "heartbeat_file", "path": "", "max_age": 5},
+    {"name": "a", "kind": "heartbeat_file", "path": "/x", "max_age": "5"},
+    {"name": "a", "kind": "heartbeat_file", "path": "/x", "max_age": 0},
+    {"name": "a", "kind": "heartbeat_file", "path": "/x", "max_age": True},
+])
+def test_unrunnable_returned_shapes_are_reported_false(check):
+    state = new_state()
+    FakeClient.answer = answer(check)
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    report = watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert report == {"a": False}
+
+
+def test_runner_timeout_is_false_and_runners_get_a_timeout():
+    seen = []
+
+    def hangs(args, **kw):
+        seen.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(args, kw["timeout"])
+
+    assert watch_push.tmux_session("agent-a", run=hangs) is False
+    assert watch_push.process("agent-a", run=hangs) is False
+    assert seen == [watch_push.RUN_TIMEOUT, watch_push.RUN_TIMEOUT]
+
+
+def test_push_adds_the_config_url_host_to_no_proxy(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.delenv("no_proxy", raising=False)
+    watch_push.push("node-a", "https://watch.example.test/watchwire-mcp", {"a": True},
+                    client_factory=FakeClient)
+    assert os.environ["NO_PROXY"] == "localhost,watch.example.test"
+    assert os.environ["no_proxy"] == "watch.example.test"
+
+
+def test_push_does_not_duplicate_the_config_url_host_in_no_proxy(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "watch.example.test")
+    monkeypatch.setenv("no_proxy", "watch.example.test,localhost")
+    watch_push.push("node-a", "https://watch.example.test/watchwire-mcp", {"a": True},
+                    client_factory=FakeClient)
+    assert os.environ["NO_PROXY"] == "watch.example.test"
+    assert os.environ["no_proxy"] == "watch.example.test,localhost"
+
+
+def test_push_with_a_url_that_has_no_host_adds_nothing_to_no_proxy(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.setenv("no_proxy", "localhost")
+    watch_push.push("node-a", "not-a-url", {"a": True}, client_factory=FakeClient)
+    assert os.environ["NO_PROXY"] == "localhost"
+    assert os.environ["no_proxy"] == "localhost"
+
+
+def test_push_no_proxy_follows_the_url_not_a_fixed_host(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+    watch_push.push("node-a", "https://other.example.test/x", {"a": True}, client_factory=FakeClient)
+    assert os.environ["NO_PROXY"] == "other.example.test"
+    assert not hasattr(watch_push, "PROXY_HOST")
+
+
+def test_heartbeat_age_exactly_max_age_is_still_true(tmp_path):
+    beat = tmp_path / "beat"
+    beat.write_text("x")
+    os.utime(beat, (1000, 1000))
+    assert watch_push.heartbeat_file(str(beat), 300, now=lambda: 1300) is True
+    assert watch_push.heartbeat_file(str(beat), 300, now=lambda: 1301) is False
+
+
+def test_returned_list_is_capped_at_128_by_name_order():
+    state = new_state()
+    FakeClient.answer = answer(*[tmux("n%03d" % i) for i in range(140)])
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert [c["name"] for c in state["checks"]] == ["n%03d" % i for i in range(128)]
+
+
+def test_returned_list_is_sorted_and_a_duplicate_name_keeps_the_first():
+    state = new_state()
+    first = {"name": "dup", "kind": "tmux_session", "session": "first"}
+    second = {"name": "dup", "kind": "tmux_session", "session": "second"}
+    FakeClient.answer = answer(tmux("zeta"), first, second, tmux("alpha"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert state["checks"] == [tmux("alpha"), first, tmux("zeta")]
+
+
+def test_a_change_in_list_length_logs_one_counts_line(caplog):
+    caplog.set_level(logging.INFO)
+    state = new_state()
+    FakeClient.answer = answer(tmux("a"), tmux("b"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert "checks changed: now 2" in caplog.text
+    caplog.clear()
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert "checks changed" not in caplog.text
+
+
+def log_check(path="~/app.log", regex="ERROR"):
+    return {"name": "err", "kind": "log_match", "path": path, "regex": regex}
+
+
+def drop_check(path="~/drop/*.json"):
+    return {"name": "drop", "kind": "changed", "path": path}
+
+
+def test_log_match_true_when_the_tail_matches(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "app.log").write_text("boot ok\nERROR disk\n")
+    assert watch_push.run_check(log_check()) is True
+
+
+def test_log_match_false_without_a_match_or_a_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "app.log").write_text("boot ok\n")
+    assert watch_push.run_check(log_check()) is False
+    assert watch_push.run_check(log_check(path="~/missing.log")) is False
+
+
+def test_log_match_ignores_text_before_the_last_64_kib(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "app.log").write_text("ERROR early\n" + "x" * (watch_push.LOG_TAIL + 100))
+    assert watch_push.run_check(log_check()) is False
+
+
+def test_log_match_bad_regex_at_run_time_is_false(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "app.log").write_text("ERROR\n")
+    assert watch_push.run_check(log_check(regex="(unclosed")) is False
+
+
+def write_drop(tmp_path, name, mtime):
+    path = tmp_path / "drop" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("{}")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def test_changed_first_run_is_true_and_same_state_stays_true(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    write_drop(tmp_path, "a.json", 1000)
+    baselines = {}
+    assert watch_push.run_check(drop_check(), baselines=baselines) is True
+    assert watch_push.run_check(drop_check(), baselines=baselines) is True
+    assert baselines == {"drop": {"path": "~/drop/*.json", "state": [1000, 1]}}
+
+
+def test_changed_new_file_in_the_glob_is_false(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    write_drop(tmp_path, "a.json", 1000)
+    baselines = {}
+    watch_push.run_check(drop_check(), baselines=baselines)
+    write_drop(tmp_path, "b.json", 1500)
+    assert watch_push.run_check(drop_check(), baselines=baselines) is False
+
+
+def test_changed_touched_file_is_false(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = write_drop(tmp_path, "a.json", 1000)
+    baselines = {}
+    watch_push.run_check(drop_check(), baselines=baselines)
+    os.utime(path, (2000, 2000))
+    assert watch_push.run_check(drop_check(), baselines=baselines) is False
+
+
+def test_changed_path_change_takes_a_new_baseline(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    write_drop(tmp_path, "a.json", 1000)
+    baselines = {}
+    watch_push.run_check(drop_check(), baselines=baselines)
+    assert watch_push.run_check(drop_check("~/drop/*.txt"), baselines=baselines) is True
+    assert baselines["drop"]["path"] == "~/drop/*.txt"
+
+
+def test_changed_without_baselines_is_true_for_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    write_drop(tmp_path, "a.json", 1000)
+    assert watch_push.run_check(drop_check()) is True
+
+
+def test_a_name_dropped_from_the_list_loses_its_baseline():
+    state = {"checks": [tmux("a"), tmux("gone")], "fails": {},
+             "baselines": {"a": {"path": "~/x", "state": [1, 1]},
+                           "gone": {"path": "~/y", "state": [1, 1]}}}
+    FakeClient.answer = answer(tmux("a"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert state["baselines"] == {"a": {"path": "~/x", "state": [1, 1]}}
+
+
+def test_run_cycle_keeps_a_changed_baseline_across_cycles(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    write_drop(tmp_path, "a.json", 1000)
+    state = new_state()
+    FakeClient.answer = answer(drop_check())
+    watch_push.run_cycle(config(bad_checks=1), state, run=run_ok, client_factory=FakeClient)
+    assert watch_push.run_cycle(config(bad_checks=1), state, run=run_ok, client_factory=FakeClient) == {"drop": True}
+    write_drop(tmp_path, "b.json", 1500)
+    assert watch_push.run_cycle(config(bad_checks=1), state, run=run_ok, client_factory=FakeClient) == {"drop": False}
+
+
+def test_run_cycle_threads_now_to_heartbeat_checks(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    beat = tmp_path / "hb.json"
+    beat.write_text("{}")
+    os.utime(beat, (1000, 1000))
+    state = {"checks": [{"name": "hb", "kind": "heartbeat_file", "path": "~/hb.json", "max_age": 300}],
+             "fails": {}, "baselines": {}}
+    FakeClient.answer = answer(state["checks"][0])
+    report = watch_push.run_cycle(config(bad_checks=1), state, run=run_ok, now=lambda: 1100,
+                                  client_factory=FakeClient)
+    assert report == {"hb": True}
+
+
+def test_run_cycle_threads_self_pid_to_process_checks():
+    state = {"checks": [{"name": "p", "kind": "process", "match": "needle"}], "fails": {}, "baselines": {}}
+    FakeClient.answer = answer(state["checks"][0])
+    report = watch_push.run_cycle(config(bad_checks=1), state, run=lambda a, **k: done(0, "4242 needle\n"),
+                                  self_pid=4242, client_factory=FakeClient)
+    assert report == {"p": False}
+
+
+def test_run_cycle_threads_run_to_tmux_checks():
+    state = {"checks": [tmux("agent-a", "no-such-session-zz9")], "fails": {}, "baselines": {}}
+    FakeClient.answer = answer(tmux("agent-a", "no-such-session-zz9"))
+    report = watch_push.run_cycle(config(bad_checks=1), state, run=lambda a, **k: done(0),
+                                  client_factory=FakeClient)
+    assert report == {"agent-a": True}
+
+
+def test_changed_new_file_with_an_older_mtime_is_false_by_count_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    write_drop(tmp_path, "a.json", 2000)
+    baselines = {}
+    assert watch_push.run_check(drop_check(), baselines=baselines) is True
+    write_drop(tmp_path, "b.json", 1000)
+    assert watch_push.run_check(drop_check(), baselines=baselines) is False
+
+
+@pytest.mark.parametrize("pattern, text", [
+    pytest.param("(a|a)*$", "a" * 40 + "!", id="exponential"),
+    pytest.param(r"\d*\d*\d*\d*x", "1" * 2000, id="polynomial"),
+])
+def test_log_match_is_false_for_a_slow_pattern_within_the_bound(tmp_path, monkeypatch, pattern, text, short_regex_bound):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "app.log").write_text(text)
+    started = time.monotonic()
+    assert watch_push.run_check(log_check(regex=pattern)) is False
+    assert time.monotonic() - started < short_regex_bound + 1.5
+
+
+def write_config(tmp_path, **extra):
+    path = tmp_path / "pusher.json"
+    path.write_text(json.dumps({"node": "n", "url": "http://x", **extra}))
+    return str(path)
+
+
+def test_probe_is_true_on_exit_zero_and_false_on_nonzero():
+    assert watch_push.probe(["/bin/true"], run=lambda argv, **kw: done(0)) is True
+    assert watch_push.probe(["/bin/false"], run=lambda argv, **kw: done(1)) is False
+
+
+def test_probe_is_false_on_timeout_and_on_oserror():
+    def timeout(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 10)
+
+    def missing(argv, **kw):
+        raise OSError("no such file")
+
+    assert watch_push.probe(["/bin/x"], run=timeout) is False
+    assert watch_push.probe(["/bin/x"], run=missing) is False
+
+
+def test_probe_check_missing_from_probes_is_false_and_runs_nothing():
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return done(0)
+
+    check = {"name": "up", "kind": "probe", "probe": "absent"}
+    assert watch_push.run_check(check, run=run, probes={"other": ["/bin/true"]}) is False
+    assert watch_push.run_check(check, run=run) is False
+    assert calls == []
+
+
+def test_probe_check_runs_the_named_argv():
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(argv)
+        return done(0)
+
+    check = {"name": "up", "kind": "probe", "probe": "up"}
+    assert watch_push.run_check(check, run=run, probes={"up": ["/bin/uptime", "900"]}) is True
+    assert seen == [["/bin/uptime", "900"]]
+
+
+def test_run_cycle_uses_the_config_probes():
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(argv)
+        return done(0)
+
+    config = {"node": "n", "url": "http://x", "interval": 60, "bad_checks": 2,
+              "probes": {"up": ["/bin/uptime", "900"]}}
+    state = {"checks": [{"name": "up", "kind": "probe", "probe": "up"}], "fails": {}, "baselines": {}}
+    report = watch_push.run_cycle(config, state, run=run, client_factory=FakeClient)
+    assert report == {"up": True}
+    assert seen == [["/bin/uptime", "900"]]
+
+
+def test_load_config_accepts_good_probes(tmp_path):
+    config = watch_push.load_config(write_config(tmp_path, probes={"up": ["/usr/bin/uptime", "900"]}))
+    assert config["probes"] == {"up": ["/usr/bin/uptime", "900"]}
+
+
+@pytest.mark.parametrize("probes", [
+    {"up": ["uptime", "900"]},
+    {"up": []},
+    {"up": ["/bin/x", 900]},
+    {"up": ["/bin/x", ""]},
+    {"bad name": ["/bin/x"]},
+    {"up": ["/bin/x"] * 33},
+    {"up": "/bin/x"},
+    ["/bin/x"],
+])
+def test_load_config_refuses_bad_probes(tmp_path, probes):
+    with pytest.raises(watch_push.ConfigError, match="probes must map names"):
+        watch_push.load_config(write_config(tmp_path, probes=probes))
+
+
+def test_load_config_absent_probes_is_empty(tmp_path):
+    assert watch_push.load_config(write_config(tmp_path))["probes"] == {}
+
+
+def test_probe_runner_gets_capture_and_timeout_and_no_shell():
+    seen = {}
+
+    def run(argv, **kw):
+        seen["argv"] = argv
+        seen["kwargs"] = kw
+        return done(0)
+
+    assert watch_push.probe(["/bin/true"], run=run) is True
+    assert seen["argv"] == ["/bin/true"]
+    assert seen["kwargs"] == {"capture_output": True, "timeout": watch_push.RUN_TIMEOUT}
+
+
+def test_load_config_accepts_a_probe_with_32_elements(tmp_path):
+    argv = ["/bin/x"] + ["a"] * 31
+    config = watch_push.load_config(write_config(tmp_path, probes={"up": argv}))
+    assert config["probes"] == {"up": argv}
+
+
+def test_dry_run_main_prints_a_probe_true_from_the_config_probes(tmp_path, capsys):
+    config = write_config(tmp_path, probes={"up": ["/usr/bin/true"]})
+    checks = tmp_path / "checks.json"
+    checks.write_text(json.dumps([{"name": "up", "kind": "probe", "probe": "up"}]))
+    assert watch_push.main(["--config", config, "--once", "--dry-run", "--checks", str(checks)]) == 0
+    assert capsys.readouterr().out.splitlines() == ["up true"]
+
+
+def test_dry_run_probe_child_does_not_inherit_the_admin_token(tmp_path, capsys, monkeypatch):
+    from watchwire_mcp import config as watchwire_config
+    monkeypatch.setenv("WATCHWIRE_ADMIN_TOKEN", "fake-admin-token-0123456789abcdef")
+    config = write_config(tmp_path, probes={"clean": ["/bin/sh", "-c", 'test -z "$WATCHWIRE_ADMIN_TOKEN"']})
+    checks = tmp_path / "checks.json"
+    checks.write_text(json.dumps([{"name": "clean", "kind": "probe", "probe": "clean"}]))
+    try:
+        assert watch_push.main(["--config", config, "--once", "--dry-run", "--checks", str(checks)]) == 0
+        assert capsys.readouterr().out.splitlines() == ["clean true"]
+        assert "WATCHWIRE_ADMIN_TOKEN" not in os.environ
+    finally:
+        watchwire_config._secrets = None
+
+
+def _secret_and_link(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude").mkdir()
+    secret = tmp_path / ".claude" / "master.key"
+    secret.write_text("0123456789")
+    (tmp_path / "logs").mkdir()
+    link = tmp_path / "logs" / "x.log"
+    link.symlink_to(secret)
+    return link
+
+
+def test_log_match_never_reads_through_a_symlink_to_a_protected_file(tmp_path, monkeypatch, caplog):
+    _secret_and_link(tmp_path, monkeypatch)
+    with caplog.at_level("WARNING", logger="watch_push"):
+        assert watch_push.log_match("~/logs/x.log", "^0") is False
+    assert "protected location" in caplog.text
+    assert "master.key" not in caplog.text
+
+
+def test_symlinked_home_still_protects_its_secrets(tmp_path, monkeypatch, caplog):
+    real_home = tmp_path / "data" / "x"
+    real_home.mkdir(parents=True)
+    linked_home = tmp_path / "home_x"
+    linked_home.symlink_to(real_home)
+    monkeypatch.setenv("HOME", str(linked_home))
+    (real_home / ".claude").mkdir()
+    (real_home / ".claude" / "master.key").write_text("0123456789")
+    (real_home / "logs").mkdir()
+    (real_home / "logs" / "x.log").symlink_to(linked_home / ".claude" / "master.key")
+    with caplog.at_level("WARNING", logger="watch_push"):
+        assert watch_push.log_match("~/logs/x.log", "^0") is False
+    assert "protected location" in caplog.text
+
+
+def test_heartbeat_never_reads_through_a_symlink_to_a_protected_file(tmp_path, monkeypatch):
+    _secret_and_link(tmp_path, monkeypatch)
+    assert watch_push.heartbeat_file("~/logs/x.log", 10 ** 9) is False
+
+
+def test_changed_glob_skips_matches_that_resolve_to_a_protected_file(tmp_path, monkeypatch):
+    _secret_and_link(tmp_path, monkeypatch)
+    (tmp_path / "logs" / "plain.log").write_text("y")
+    assert watch_push.glob_state("~/logs/*")[1] == 1
+
+
+def _kb_store_topics(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    kb = tmp_path / ".claude" / "kb-store"
+    (kb / "knowledge").mkdir(parents=True)
+    (kb / "knowledge" / "t.md").write_text("GATE PASS x")
+    (kb / "knowledge" / "x-tracker.md").write_text("GATE PASS x")
+    (kb / ".git").mkdir()
+    (kb / ".git" / "config").write_text("[remote]")
+    (tmp_path / ".claude" / "secrets.vault").write_text("0123456789")
+    (kb / "knowledge" / "s.md").symlink_to(tmp_path / ".claude" / "secrets.vault")
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "x.log").symlink_to(kb / "knowledge" / "t.md")
+    (kb / "knowledge" / "alias.md").symlink_to(kb / "knowledge" / "x-tracker.md")
+
+
+def test_changed_glob_reads_one_topic_file_and_skips_tracker_and_vault_symlink(tmp_path, monkeypatch):
+    _kb_store_topics(tmp_path, monkeypatch)
+    assert watch_push.glob_state("~/.claude/kb-store/knowledge/t.md")[1] == 1
+    assert watch_push.glob_state("~/.claude/kb-store/knowledge/x-tracker.md")[1] == 0
+    assert watch_push.glob_state("~/.claude/kb-store/knowledge/s.md")[1] == 0
+
+
+def test_changed_glob_skips_a_plain_named_symlink_to_a_tracker_topic(tmp_path, monkeypatch):
+    _kb_store_topics(tmp_path, monkeypatch)
+    checks.validate_check({"name": "a", "kind": "changed", "path": "~/.claude/kb-store/knowledge/alias.md"})
+    assert watch_push.glob_state("~/.claude/kb-store/knowledge/alias.md")[1] == 0
+
+
+def test_log_match_refuses_a_topic_file_and_a_symlink_to_it(tmp_path, monkeypatch, caplog):
+    _kb_store_topics(tmp_path, monkeypatch)
+    with caplog.at_level("WARNING", logger="watch_push"):
+        assert watch_push.log_match("~/.claude/kb-store/knowledge/t.md", "x") is False
+        assert watch_push.log_match("~/logs/x.log", "x") is False
+    assert "protected location" in caplog.text
+
+
+def test_heartbeat_refuses_a_symlink_to_a_topic_file(tmp_path, monkeypatch):
+    _kb_store_topics(tmp_path, monkeypatch)
+    assert watch_push.heartbeat_file("~/logs/x.log", 10 ** 9) is False
+
+
+@pytest.mark.parametrize("pattern", ["~/.claude/kb-store/[.]git/config", "~/.claude/kb-store/?git/config"])
+def test_kb_store_glob_class_never_reaches_the_hidden_git_dir(tmp_path, monkeypatch, pattern):
+    _kb_store_topics(tmp_path, monkeypatch)
+    assert checks.real_path_protected("~/.claude/kb-store/.git/config") is True
+    assert watch_push.glob_state(pattern)[1] == 0
+
+
+def test_glob_last_part_cannot_reach_a_key_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "x").mkdir()
+    (tmp_path / "x" / "master.key").write_text("k")
+    assert watch_push.glob_state("~/x/*.ke[y]")[1] == 0
+
+
+def test_a_refused_check_is_logged_without_its_path(caplog):
+    with caplog.at_level("WARNING", logger="watch_push"):
+        watch_push.accept_checks([{"name": "bad", "kind": "log_match", "path": "~/.ssh/id_x", "regex": "a"}])
+    assert "check refused" in caplog.text
+    assert ".ssh" not in caplog.text
+
+
+def test_run_cycle_reports_a_clean_log_match_false_on_the_first_cycle(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "app.log").write_text("all quiet\n")
+    check = {"name": "errs", "kind": "log_match", "path": "~/app.log", "regex": "ERROR"}
+    state = {"checks": [check], "fails": {}, "baselines": {}}
+    FakeClient.answer = answer(check)
+    assert watch_push.run_cycle(config(bad_checks=2), state, run=run_ok, client_factory=FakeClient) == {"errs": False}
+    (tmp_path / "app.log").write_text("ERROR boom\n")
+    assert watch_push.run_cycle(config(bad_checks=2), state, run=run_ok, client_factory=FakeClient) == {"errs": True}
+
+
+# check cache and first-push retry
+
+def test_load_config_check_cache_is_optional_and_must_be_a_path(tmp_path):
+    base = {"node": "n", "url": "u"}
+    assert watch_push.load_config(write_json(tmp_path, "a.json", base))["check_cache"] is None
+    assert watch_push.load_config(write_json(tmp_path, "b.json", dict(base, check_cache="~/c.json")))["check_cache"] == "~/c.json"
+    with pytest.raises(watch_push.ConfigError):
+        watch_push.load_config(write_json(tmp_path, "c.json", dict(base, check_cache="")))
+
+
+def test_a_successful_push_saves_the_list_and_a_restart_runs_it_first_cycle(tmp_path):
+    cache = str(tmp_path / "state" / "checks.json")
+    cfg = config(check_cache=cache, bad_checks=1)
+    state = watch_push.new_state()
+    FakeClient.answer = answer(tmux("a"), tmux("b"))
+    assert watch_push.run_cycle(cfg, state, run=run_ok, client_factory=FakeClient) == {}
+    cached = watch_push.load_cached_checks(cache)
+    assert [c["name"] for c in cached] == ["a", "b"]
+    restarted = watch_push.new_state(cached)
+    assert watch_push.run_cycle(cfg, restarted, run=run_ok, client_factory=FakeClient) == {"a": True, "b": True}
+
+
+def test_a_failed_push_writes_no_cache(tmp_path):
+    cache = tmp_path / "checks.json"
+    state = watch_push.new_state([tmux("a")])
+    FakeClient.answer = None
+    watch_push.run_cycle(config(check_cache=str(cache)), state, run=run_ok,
+                         client_factory=lambda url: (_ for _ in ()).throw(OSError("down")))
+    assert not cache.exists()
+    assert state["pushed"] is False
+
+
+def test_unreadable_or_bad_cache_starts_empty(tmp_path):
+    assert watch_push.load_cached_checks(None) == []
+    assert watch_push.load_cached_checks(str(tmp_path / "missing.json")) == []
+    bad = tmp_path / "bad.json"
+    bad.write_text("not json")
+    assert watch_push.load_cached_checks(str(bad)) == []
+    bad.write_text(json.dumps({"not": "a list"}))
+    assert watch_push.load_cached_checks(str(bad)) == []
+
+
+def test_next_delay_retries_fast_until_the_first_push_lands():
+    state = watch_push.new_state()
+    assert watch_push.next_delay(config(interval=60), state) == watch_push.RETRY_SECONDS
+    assert watch_push.next_delay(config(interval=5), state) == 5
+    state["pushed"] = True
+    assert watch_push.next_delay(config(interval=60), state) == 60
+
+
+def test_a_push_that_lands_marks_the_state_pushed(tmp_path):
+    state = watch_push.new_state()
+    FakeClient.answer = answer(tmux("a"))
+    watch_push.run_cycle(config(), state, run=run_ok, client_factory=FakeClient)
+    assert state["pushed"] is True
+
+
+def test_checks_run_side_by_side_and_keep_their_own_results():
+    together = threading.Barrier(watch_push.CHECK_WORKERS, timeout=30)
+
+    def run(argv, **kwargs):
+        together.wait()
+        return subprocess.CompletedProcess(argv, 1 if argv[-1] == "n001" else 0, "", "")
+
+    checks = [tmux("n%03d" % i, session="n%03d" % i) for i in range(watch_push.CHECK_WORKERS)]
+    assert watch_push.run_checks(checks, run=run) == {
+        check["name"]: check["name"] != "n001" for check in checks}

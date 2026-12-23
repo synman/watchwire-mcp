@@ -1,0 +1,447 @@
+import logging
+import re
+import subprocess
+import time
+
+import pytest
+
+from watchwire_mcp import checks as c
+
+
+def exact(text):
+    return "^" + re.escape(text) + "$"
+
+
+TMUX = {"name": "build", "kind": "tmux_session", "session": "build"}
+PROC = {"name": "java", "kind": "process", "match": "java"}
+BEAT = {"name": "sync", "kind": "heartbeat_file", "path": "~/sync.beat", "max_age": 90}
+LOG = {"name": "err", "kind": "log_match", "path": "~/app.log", "regex": "ERROR|FATAL"}
+CHG = {"name": "drop", "kind": "changed", "path": "~/drop/*.json"}
+
+
+def test_menu_is_the_seven_kinds_and_the_limits():
+    assert c.KINDS == {"tmux_session": ("session",), "process": ("match",),
+                       "heartbeat_file": ("path", "max_age"), "log_match": ("path", "regex"),
+                       "changed": ("path",), "probe": ("probe",),
+                       "json_above": ("path", "key", "value")}
+    assert c.NAME_RE == r"[A-Za-z0-9._:-]{1,64}"
+    assert c.MAX_CHECKS == 128
+
+
+def test_valid_checks_pass():
+    for check in (TMUX, PROC, BEAT, LOG, CHG):
+        c.validate_check(check)
+
+
+def test_log_match_regex_must_compile_and_is_never_echoed():
+    with pytest.raises(ValueError, match=exact("check err regex does not compile")) as info:
+        c.validate_check(dict(LOG, regex="(unclosed"))
+    assert "unclosed" not in str(info.value)
+
+
+def test_log_match_path_and_changed_path_follow_the_tilde_rule():
+    for kind_check in (LOG, CHG):
+        with pytest.raises(ValueError, match="path must start with ~/ and have no .. segment"):
+            c.validate_check(dict(kind_check, path="/var/log/app.log"))
+        with pytest.raises(ValueError, match="have no .. segment"):
+            c.validate_check(dict(kind_check, path="~/a/../b"))
+
+
+def test_changed_path_may_hold_glob_characters():
+    c.validate_check(dict(CHG, path="~/drop/[ab]?*.json"))
+
+
+def test_changed_one_wildcard_part_is_accepted():
+    c.validate_check(dict(CHG, path="~/drop/*.json"))
+
+
+def test_changed_two_wildcard_parts_are_accepted():
+    c.validate_check(dict(CHG, path="~/a/*/*.json"))
+
+
+def test_changed_one_part_with_three_glob_chars_is_accepted():
+    c.validate_check(dict(CHG, path="~/drop/[ab]?*.json"))
+
+
+def test_changed_three_wildcard_parts_are_refused():
+    with pytest.raises(ValueError, match=exact("check drop path has more than 2 wildcard parts")):
+        c.validate_check(dict(CHG, path="~/*/*/*.json"))
+
+
+def test_changed_three_wildcard_parts_mixed_chars_are_refused():
+    with pytest.raises(ValueError, match=exact("check drop path has more than 2 wildcard parts")):
+        c.validate_check(dict(CHG, path="~/a/?/b/[x]/c/*"))
+
+
+def test_changed_double_star_part_is_refused():
+    with pytest.raises(ValueError, match=exact("check drop path may not use **")):
+        c.validate_check(dict(CHG, path="~/a/**/b.json"))
+
+
+def test_changed_double_star_inside_a_part_is_refused():
+    with pytest.raises(ValueError, match=exact("check drop path may not use **")):
+        c.validate_check(dict(CHG, path="~/a/x**.json"))
+
+
+def test_changed_double_star_is_reported_before_the_count():
+    with pytest.raises(ValueError, match=exact("check drop path may not use **")):
+        c.validate_check(dict(CHG, path="~/**/*/*"))
+
+
+def test_log_match_wildcard_count_is_not_capped():
+    c.validate_check(dict(LOG, path="~/*/*/*.log"))
+
+
+def test_changed_refuses_a_regex_key():
+    with pytest.raises(ValueError, match=exact("check drop has unknown key: regex")):
+        c.validate_check(dict(CHG, regex="x"))
+
+
+def test_check_must_be_an_object():
+    with pytest.raises(ValueError, match=exact("check must be a JSON object")):
+        c.validate_check(["java"])
+
+
+def test_missing_name_or_kind_is_refused():
+    with pytest.raises(ValueError, match="check missing key: name or kind"):
+        c.validate_check({"kind": "process", "match": "java"})
+    with pytest.raises(ValueError, match="check missing key: name or kind"):
+        c.validate_check({"name": "java", "match": "java"})
+
+
+def test_bad_name_is_refused():
+    for bad in ("", "has space", "x" * 65, 7, None):
+        with pytest.raises(ValueError, match="check name is invalid"):
+            c.validate_check(dict(PROC, name=bad))
+
+
+def test_unknown_kind_is_refused():
+    with pytest.raises(ValueError, match=exact("unknown check kind: docker")):
+        c.validate_check({"name": "x", "kind": "docker", "match": "x"})
+
+
+def test_missing_field_is_refused():
+    with pytest.raises(ValueError, match=exact("check java missing key: match")):
+        c.validate_check({"name": "java", "kind": "process"})
+    with pytest.raises(ValueError, match=exact("check sync missing key: max_age")):
+        c.validate_check({"name": "sync", "kind": "heartbeat_file", "path": "~/s"})
+
+
+def test_unknown_key_is_refused():
+    with pytest.raises(ValueError, match=exact("check java has unknown key: extra")):
+        c.validate_check(dict(PROC, extra="x"))
+
+
+def test_string_fields_must_be_non_empty_strings():
+    for bad in ("", 5, None, ["java"]):
+        with pytest.raises(ValueError, match="must be a non-empty string"):
+            c.validate_check(dict(PROC, match=bad))
+        with pytest.raises(ValueError, match="must be a non-empty string"):
+            c.validate_check(dict(TMUX, session=bad))
+
+
+def test_heartbeat_path_must_start_with_tilde_slash():
+    for bad in ("/tmp/sync.beat", "sync.beat", "~sync.beat", "~"):
+        with pytest.raises(ValueError, match="path must start with ~/ and have no .. segment"):
+            c.validate_check(dict(BEAT, path=bad))
+
+
+def test_heartbeat_path_must_have_no_dotdot_segment():
+    with pytest.raises(ValueError, match="have no .. segment"):
+        c.validate_check(dict(BEAT, path="~/a/../b"))
+    with pytest.raises(ValueError, match="have no .. segment"):
+        c.validate_check(dict(BEAT, path="~/.."))
+
+
+def test_heartbeat_path_allows_dots_inside_a_segment():
+    c.validate_check(dict(BEAT, path="~/a..b/sync.beat"))
+
+
+def test_max_age_must_be_positive_number():
+    for bad in (0, -1, "90", None, 0.0):
+        with pytest.raises(ValueError, match="max_age must be a positive number"):
+            c.validate_check(dict(BEAT, max_age=bad))
+
+
+def test_max_age_rejects_bool():
+    with pytest.raises(ValueError, match="max_age must be a positive number"):
+        c.validate_check(dict(BEAT, max_age=True))
+
+
+def test_max_age_accepts_float():
+    c.validate_check(dict(BEAT, max_age=2.5))
+
+
+def test_validate_checks_accepts_a_list():
+    c.validate_checks([TMUX, PROC, BEAT])
+
+
+def test_validate_checks_refuses_empty_or_non_list():
+    for bad in ([], "java", None, {"name": "java"}):
+        with pytest.raises(ValueError, match=exact("checks must be a non-empty list")):
+            c.validate_checks(bad)
+
+
+def test_validate_checks_refuses_more_than_128():
+    many = [{"name": "p%d" % i, "kind": "process", "match": "p"} for i in range(129)]
+    with pytest.raises(ValueError, match=exact("checks holds more than 128 names")):
+        c.validate_checks(many)
+
+
+def test_validate_checks_accepts_exactly_128():
+    c.validate_checks([{"name": "p%d" % i, "kind": "process", "match": "p"} for i in range(128)])
+
+
+def test_validate_checks_refuses_duplicate_names():
+    with pytest.raises(ValueError, match=exact("check names must be unique")):
+        c.validate_checks([PROC, dict(PROC, match="other")])
+
+
+def test_validate_checks_names_the_first_bad_check():
+    with pytest.raises(ValueError, match="unknown check kind: docker"):
+        c.validate_checks([PROC, {"name": "x", "kind": "docker"}])
+
+
+def test_definition_ignores_the_name():
+    assert c.definition(PROC) == {"kind": "process", "match": "java"}
+    assert c.definition(dict(PROC, name="other")) == c.definition(PROC)
+
+
+def test_definition_separates_different_fields():
+    assert c.definition(PROC) != c.definition(dict(PROC, match="python"))
+
+
+COMPLEX_REGEX = [
+    ("(a+)+$", "nested-plus"),
+    ("(x*)*y", "nested-star"),
+    ("(a{2,})*", "nested-bounded-in-unbounded"),
+    (r"(\w+)\1", "backreference"),
+    ("(?P<g>a)(?P=g)", "named-backreference"),
+    ("a" * 257, "over-256-characters"),
+]
+SIMPLE_REGEX = [
+    ("ERROR|FATAL", "alternation"),
+    ("^ok", "anchor"),
+    (r"\d+", "single-repeat"),
+    ("(ab)+", "group-repeat"),
+    ("a{1,3}b*", "sibling-repeats"),
+    ("(a?)+", "optional-inside-repeat"),
+]
+
+
+@pytest.mark.parametrize("pattern", [p for p, _ in COMPLEX_REGEX], ids=[i for _, i in COMPLEX_REGEX])
+def test_regex_too_complex_refuses(pattern):
+    assert c.regex_too_complex(pattern) is True
+
+
+@pytest.mark.parametrize("pattern", [p for p, _ in SIMPLE_REGEX], ids=[i for _, i in SIMPLE_REGEX])
+def test_regex_too_complex_passes(pattern):
+    assert c.regex_too_complex(pattern) is False
+
+
+def test_validate_check_refuses_a_complex_log_regex():
+    with pytest.raises(ValueError) as exc:
+        c.validate_check({"name": "err", "kind": "log_match", "path": "~/app.log",
+                          "regex": "(a+)+$"})
+    assert str(exc.value) == "check err regex is too complex"
+
+
+def test_bounded_search_returns_the_group_when_there_is_one():
+    assert c.bounded_search(r"ERR(\d+)", "x ERR42 y") == (True, "42")
+
+
+def test_bounded_search_returns_the_whole_match_without_a_group():
+    assert c.bounded_search("ERR", "x ERR y") == (True, "ERR")
+
+
+def test_bounded_search_matches_when_the_group_did_not_take_part():
+    assert c.bounded_search("(a)?b", "b") == (True, None)
+
+
+def test_bounded_search_no_match_is_false():
+    assert c.bounded_search("zzz", "abc") == (False, None)
+
+
+def test_bounded_search_bad_pattern_warns_once_without_the_pattern(caplog):
+    caplog.set_level(logging.WARNING)
+    assert c.bounded_search("(unclosed", "abc") == (False, None)
+    assert [r.getMessage() for r in caplog.records] == ["owner regex search failed"]
+
+
+def test_bounded_search_timeout_warns_once_and_names_neither_pattern_nor_text(caplog):
+    caplog.set_level(logging.WARNING)
+    text = "a" * 40 + "!"
+    started = time.monotonic()
+    assert c.bounded_search("(a|a)*$", text, timeout=0.2) == (False, None)
+    assert time.monotonic() - started < 2
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages == ["owner regex timed out after 0.2 s"]
+    assert "(a|a)*$" not in messages[0] and text not in messages[0]
+
+
+def _oserror(argv, **kwargs):
+    raise OSError("no interpreter")
+
+
+def _nonzero(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 1, stdout='[true, "x"]', stderr="")
+
+
+def _bad_json(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, stdout="not json", stderr="")
+
+
+@pytest.mark.parametrize("fake", [
+    pytest.param(_oserror, id="oserror"),
+    pytest.param(_nonzero, id="nonzero-exit"),
+    pytest.param(_bad_json, id="bad-json"),
+])
+def test_bounded_search_each_failure_branch_warns_once(monkeypatch, caplog, fake):
+    monkeypatch.setattr(c.subprocess, "run", fake)
+    caplog.set_level(logging.WARNING)
+    assert c.bounded_search("x", "y") == (False, None)
+    assert [r.getMessage() for r in caplog.records] == ["owner regex search failed"]
+
+
+def test_child_runs_isolated_with_an_empty_env(monkeypatch):
+    seen = {}
+
+    def fake(argv, **kwargs):
+        seen["argv"] = argv
+        seen["kwargs"] = kwargs
+        return subprocess.CompletedProcess(argv, 0, stdout="[false, null]", stderr="")
+
+    monkeypatch.setattr(c.subprocess, "run", fake)
+    assert c.bounded_search("x", "y") == (False, None)
+    assert "-I" in seen["argv"]
+    assert seen["kwargs"]["env"] == {}
+
+
+def _with_path(kind, path):
+    base = {"heartbeat_file": BEAT, "log_match": LOG, "changed": CHG}[kind]
+    return dict(base, path=path)
+
+
+PROTECTED_PATHS = [
+    ("~/.claude.json", "claude-json"),
+    ("~/.vault-token", "vault-token"),
+    ("~/.azure/x", "azure"),
+    ("~/.password-store/x", "password-store"),
+    ("~/.cargo/credentials.toml", "cargo"),
+    ("~/.my.cnf", "my-cnf"),
+    ("~/prod.env", "suffix-env"),
+    ("~/.claude/notes.txt", "dir"),
+    ("~/ai/.aws/creds", "dir-nested"),
+    ("~/.SSH/x", "dir-case"),
+    ("~/.syn*/monitor.log", "dot-glob-star"),
+    ("~/.x?/y", "dot-glob-question"),
+    ("~/.[ab]/y", "dot-glob-bracket"),
+    ("~/keys/master.KEY", "suffix-key"),
+    ("~/cert.pem", "suffix-pem"),
+    ("~/x.p12", "suffix-p12"),
+    ("~/x.pfx", "suffix-pfx"),
+    ("~/data/secrets.vault", "suffix-vault"),
+    ("~/home/id_ed25519", "id-prefix"),
+    ("~/x/.netrc", "netrc"),
+    ("~/.config/app/token", "dir-config"),
+    ("~/Library/Keychains/login.keychain-db", "keychain-dir"),
+    ("~/library/KEYCHAINS/x", "keychain-dir-case"),
+    ("~/app/.env", "env-file"),
+    ("~/app/.env.local", "env-prefix"),
+    ("~/x/shell_history", "history-suffix"),
+    ("~/x/.bash_history", "dot-history"),
+    ("~/.git-credentials", "git-credentials"),
+    ("~/.npmrc", "npmrc"),
+    ("~/.zhistory", "zhistory"),
+    ("~/x/credentials.json", "credentials-json"),
+    ("~/.pypirc", "pypirc"),
+    ("~/.pgpass", "pgpass"),
+]
+
+
+@pytest.mark.parametrize("kind", ["heartbeat_file", "log_match", "changed"])
+@pytest.mark.parametrize("path", [p for p, _ in PROTECTED_PATHS], ids=[i for _, i in PROTECTED_PATHS])
+def test_protected_path_is_refused_for_every_path_kind(kind, path):
+    with pytest.raises(ValueError) as info:
+        c.validate_check(_with_path(kind, path))
+    assert str(info.value).endswith("path reads a protected location")
+    assert "~/" not in str(info.value)
+
+
+def test_protected_refusal_never_echoes_the_path():
+    with pytest.raises(ValueError) as info:
+        c.validate_check(dict(BEAT, path="~/.claude/secret-name.key"))
+    assert str(info.value) == "check sync path reads a protected location"
+
+
+@pytest.mark.parametrize("kind", ["heartbeat_file", "log_match", "changed"])
+@pytest.mark.parametrize("path", ["~/.agent-a/monitor.log", "~/ai/workers/_shared/job-9/*",
+                                  "~/ai/workers/job-20/models3d/x/full_gate.log"])
+def test_ordinary_paths_stay_accepted(kind, path):
+    c.validate_check(_with_path(kind, path))
+
+
+KB_ALLOWED = ["~/.claude/kb-store/knowledge/topic.md", "~/.claude/kb-store-node-a/knowledge/topic.md",
+              "~/.CLAUDE/KB-Store/knowledge/topic.md"]
+KB_REFUSED = ["~/.claude/kb-store", "~/.claude/kb-store/", "~/.claude/kb-store/knowledge",
+              "~/.claude/kb-store/knowledge/", "~/.claude/kb-store/knowledge/*.md", "~/.claude/kb-store/knowledge/topic?.md",
+              "~/.claude/kb-store/knowledge/[a]x.md", "~/.claude/kb-store/*/topic.md", "~/.claude/kb-store/knowledge/sub/topic.md",
+              "~/.claude/kb-store/knowledge/.hidden.md", "~/.claude/kb-store/knowledge/x-tracker.md",
+              "~/.claude/kb-store/knowledge/X-TRACKER.md", "~/.claude/kb-store/.git/config", "~/.claude/kb-store/index.db",
+              "~/.claude/kb-store/memory/x.md", "~/.claude/kb-store-/knowledge/t.md", "~/.claude/kb-store-a/b/knowledge/t.md",
+              "~/.claude/kb-store-*/knowledge/t.md", "~/.claude/kb-storex/knowledge/t.md", "~/.claude/notes/kb-store/knowledge/t.md",
+              "~/ai/.claude/kb-store/knowledge/t.md", "~/.claude/kb-store/knowledge/x.key", "~/.claude/kb-store/knowledge/.env",
+              "~/.claude/kb-store/[.]git/config", "~/.claude/kb-store/?git/config", "~/.claude/secrets.vault",
+              "~/.claude/notes.txt", "~/.claude/kb-store/knowledge/sub", "~/.claude/kb-store/knowledge/topic.txt"]
+
+
+@pytest.mark.parametrize("path", KB_ALLOWED)
+def test_kb_topic_file_is_accepted_for_changed(path):
+    c.validate_check(_with_path("changed", path))
+
+
+@pytest.mark.parametrize("kind", ["heartbeat_file", "log_match"])
+@pytest.mark.parametrize("path", KB_ALLOWED)
+def test_kb_topic_file_is_refused_for_log_match_and_heartbeat(kind, path):
+    with pytest.raises(ValueError) as info:
+        c.validate_check(_with_path(kind, path))
+    assert str(info.value).endswith("path reads a protected location")
+
+
+@pytest.mark.parametrize("kind", ["heartbeat_file", "log_match", "changed"])
+@pytest.mark.parametrize("path", KB_REFUSED)
+def test_kb_store_refused_list_is_refused_for_every_kind(kind, path):
+    with pytest.raises(ValueError) as info:
+        c.validate_check(_with_path(kind, path))
+    assert str(info.value).endswith("path reads a protected location")
+
+
+def test_kb_topic_file_predicate_matches_the_allowed_and_refused_lists():
+    for path in KB_ALLOWED:
+        assert c.kb_topic_file(path) is True
+    for path in KB_REFUSED:
+        if path.endswith(".key"):
+            # topic-shaped name; refused by the protected-suffix check, not by kb_topic_file
+            assert c._protected(path) is True
+        else:
+            assert c.kb_topic_file(path) is False
+
+
+def test_a_probe_check_with_a_valid_name_passes():
+    c.validate_check({"name": "up", "kind": "probe", "probe": "uptime-over-15m"})
+
+
+def test_a_probe_name_with_a_bad_character_is_refused():
+    with pytest.raises(ValueError, match="check up probe must match"):
+        c.validate_check({"name": "up", "kind": "probe", "probe": "up time"})
+
+
+def test_a_probe_check_refuses_an_extra_key():
+    with pytest.raises(ValueError, match="unknown key"):
+        c.validate_check({"name": "up", "kind": "probe", "probe": "up", "argv": ["/bin/true"]})
+
+
+def test_a_probe_name_of_64_characters_passes_and_65_is_refused():
+    c.validate_check({"name": "up", "kind": "probe", "probe": "a" * 64})
+    with pytest.raises(ValueError, match="probe must match"):
+        c.validate_check({"name": "up", "kind": "probe", "probe": "a" * 65})

@@ -1,0 +1,12 @@
+[
+  {"name": "agent-a", "kind": "tmux_session", "session": "agent-a"},
+  {"name": "agent-a-heartbeat", "kind": "heartbeat_file", "path": "~/.agent-a/monitor.heartbeat.json", "max_age": 300},
+  {"name": "job-1", "kind": "tmux_session", "session": "job-1-session"},
+  {"name": "job-2", "kind": "tmux_session", "session": "job-2-session"},
+  {"name": "job-3", "kind": "tmux_session", "session": "job-3-session"},
+  {"name": "job-4", "kind": "tmux_session", "session": "job-4-session"},
+  {"name": "job-5", "kind": "tmux_session", "session": "job-5-session"},
+  {"name": "job-6", "kind": "tmux_session", "session": "job-6-session"},
+  {"name": "job-7", "kind": "tmux_session", "session": "job-7-session"},
+  {"name": "job-8", "kind": "tmux_session", "session": "job-8-session"}
+]

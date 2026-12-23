@@ -1,0 +1,37 @@
+# Tracked template of the systemd user unit that serves watchwire-mcp over HTTP.
+# deploy/deploy.sh renders the @TOKENS@ below and installs the result at
+# ~/.config/systemd/user/watchwire-mcp-http.service.
+#
+# - The service reads the admin token (vault entry mcp-admin-token) in its own process at start and
+#   refuses to start without it. No secret is set here.
+# - It listens on 127.0.0.1 only. The ingress route is added by the ingress owner.
+# - The service adds WATCHWIRE_PUBLIC_HOST to NO_PROXY itself, so the proxy variables the user manager carries do no harm.
+# - StandardOutput and StandardError append to a log file in the state directory: a deploy user may
+#   not be able to read its own user journal.
+
+[Unit]
+Description=watchwire-mcp over HTTP (hosted watch service, every call behind the mcp-admin-token bearer)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=@APP_DIR@
+Environment=WATCHWIRE_PORT=@PORT@
+Environment=WATCHWIRE_DB=@STATE_DIR@/watchwire.db
+Environment=WATCHWIRE_PUBLIC_HOST=@PUBLIC_HOST@
+Environment=WATCHWIRE_MCP_SERVERS=@MCP_SERVERS@
+Environment=WATCHWIRE_MCP_URLS=@MCP_URLS@
+Environment=WATCHWIRE_PROBE_HOSTS=@PROBE_HOSTS@
+Environment=WATCHWIRE_AGENT_TAGS=@AGENT_TAGS@
+Environment=WATCHWIRE_HOSTS=@HOSTS@
+Environment=WATCHWIRE_SENDER=@SENDER@
+Environment=WATCHWIRE_OWNER=@OWNER@
+ExecStart=@PYTHON@ -m watchwire_mcp.server
+Restart=on-failure
+RestartSec=5
+SyslogIdentifier=watchwire-mcp-http
+StandardOutput=append:@STATE_DIR@/watchwire-mcp.log
+StandardError=append:@STATE_DIR@/watchwire-mcp.log
+
+[Install]
+WantedBy=default.target

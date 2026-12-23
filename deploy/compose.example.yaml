@@ -1,0 +1,56 @@
+# Example compose file for a watchwire-mcp host. Every host name, address and server name is made up.
+# Compose reads the four secrets from its own environment and writes each to a file under /run/secrets, never to the container env.
+# The service listens on loopback only. Put a reverse proxy with TLS in front of it for other machines.
+# An automatic image updater must not roll it: a roll recreates the container without the /run/secrets files. Update it through compose.
+name: watchwire-mcp
+services:
+  watchwire-mcp:
+    image: registry.example.com/watchwire-mcp:latest
+    container_name: watchwire-mcp
+    network_mode: host
+    user: "1000:1000"
+    restart: unless-stopped
+    labels:
+      example.auto-update: "false"
+    environment:
+      WATCHWIRE_HOSTS: laptop-1,agents-1,watch-1,nas-1
+      WATCHWIRE_SENDER: watchwire-relay@watch-1
+      WATCHWIRE_OWNER: ops@laptop-1
+      WATCHWIRE_AGENT_URL: http://127.0.0.1:24999
+      WATCHWIRE_DB: /data/watchwire.db
+      WATCHWIRE_PORT: "8793"
+      WATCHWIRE_BIND: 127.0.0.1
+      WATCHWIRE_ALLOWED_HOSTS: 127.0.0.1:8793,localhost:8793
+      WATCHWIRE_PROBE_HOSTS: 127.0.0.1,printer-1.example.com,192.0.2.24
+      WATCHWIRE_MCP_SERVERS: wiki-mcp,tickets-mcp,rooms-mcp
+      WATCHWIRE_MCP_URLS: wiki-mcp=https://wiki.example.com/mcp,tickets-mcp=https://tickets.example.com/mcp,rooms-mcp=https://rooms.example.com/mcp,kb-mcp=http://127.0.0.1:8776/kb-mcp
+    volumes:
+      - /data/watchwire/state:/data
+    secrets:
+      - source: watchwire_admin_token
+        target: WATCHWIRE_ADMIN_TOKEN
+      - source: watchwire_relay_bearer
+        target: WATCHWIRE_RELAY_BEARER
+      - source: gh_token
+        target: GH_TOKEN
+      - source: rooms_bearer
+        target: WATCHWIRE_MCP_BEARER.rooms-mcp
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys, urllib.request as r, urllib.error as e\ntry:\n    r.urlopen('http://127.0.0.1:8793/mcp', timeout=3)\n    sys.exit(1)\nexcept e.HTTPError as x:\n    sys.exit(0 if x.code == 406 else 1)\nexcept Exception:\n    sys.exit(1)\n"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+secrets:
+  watchwire_admin_token:
+    environment: WATCHWIRE_ADMIN_TOKEN
+  watchwire_relay_bearer:
+    environment: WATCHWIRE_RELAY_BEARER
+  gh_token:
+    environment: GH_TOKEN
+  rooms_bearer:
+    environment: ROOMS_BEARER

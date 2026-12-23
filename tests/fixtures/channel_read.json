@@ -1,0 +1,106 @@
+{
+ "schema": "chat-message/v1",
+ "message_schema": "chat-message/v1",
+ "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+ "anchor_message_id": "",
+ "messages": [
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456000000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "system",
+   "ts": "2030-01-01T00:00:00.000Z",
+   "type": "Event/Call",
+   "text": "Build message number 0, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456060000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "person",
+   "ts": "2030-01-01T00:01:00.000Z",
+   "type": "RichText/Html",
+   "text": "Lunch message number 1, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456120000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "person",
+   "ts": "2030-01-01T00:02:00.000Z",
+   "type": "RichText/Html",
+   "text": "Deploy message number 2, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456180000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "person",
+   "ts": "2030-01-01T00:03:00.000Z",
+   "type": "RichText/Html",
+   "text": "Build message number 3, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456240000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "person",
+   "ts": "2030-01-01T00:04:00.000Z",
+   "type": "RichText/Html",
+   "text": "Lunch message number 4, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456300000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "person",
+   "ts": "2030-01-01T00:05:00.000Z",
+   "type": "RichText/Html",
+   "text": "Deploy message number 5, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456360000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "system",
+   "ts": "2030-01-01T00:06:00.000Z",
+   "type": "RichText/Media_CallRecording",
+   "text": "Build message number 6, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456420000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "system",
+   "ts": "2030-01-01T00:07:00.000Z",
+   "type": "RichText/Media_CallTranscript",
+   "text": "Lunch message number 7, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456480000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "system",
+   "ts": "2030-01-01T00:08:00.000Z",
+   "type": "RichText/Media_CallRecording",
+   "text": "Deploy message number 8, made up and long enough to read"
+  },
+  {
+   "schema": "chat-message/v1",
+   "id": "1893456540000",
+   "chat_id": "19:00000000000000000000000000000002@thread.tacv2",
+   "sender": "system",
+   "ts": "2030-01-01T00:09:00.000Z",
+   "type": "RichText/Media_CallRecording",
+   "text": "Build message number 9, made up and long enough to read"
+  }
+ ],
+ "count": 10,
+ "artifact_count": 6,
+ "downloaded_artifacts": false,
+ "oldest_ts": "2026-11-15T02:03:48.6790000Z",
+ "newest_ts": "2026-11-15T05:57:23.3640000Z",
+ "complete": false,
+ "pages_walked": 1,
+ "warnings": []
+}

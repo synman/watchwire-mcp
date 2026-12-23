@@ -1,0 +1,40 @@
+"""Shared test setup: a taken secret cache never leaks from one test into the next."""
+
+import os
+
+import pytest
+
+# The site this suite pretends to serve. Set before the import, because config reads these at import.
+os.environ.update(WATCHWIRE_HOSTS="node-a,node-b", WATCHWIRE_SENDER="watchwire-relay@node-b",
+                  WATCHWIRE_OWNER="ops@node-a")
+
+from watchwire_mcp import availability, config
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_availability: keep the real availability.unavailable instead of the all-sources stub")
+
+
+@pytest.fixture(autouse=True)
+def reset_taken_secrets(monkeypatch):
+    monkeypatch.setattr(config, "_secrets", None)
+
+
+@pytest.fixture(autouse=True)
+def stub_availability(request, monkeypatch):
+    if request.node.get_closest_marker("real_availability"):
+        return
+    monkeypatch.setattr(availability, "unavailable", lambda source, live=False: None)
+
+
+@pytest.fixture
+def short_regex_bound(monkeypatch):
+    """Cut checks.bounded_search's default timeout to 0.5 s and return it.
+
+    The slow-pattern tests only need the search to be killed at the bound,
+    so a short bound proves the same thing as the 2 s production bound.
+    """
+    from watchwire_mcp import checks
+    monkeypatch.setattr(checks.bounded_search, "__defaults__", (0.5,))
+    return 0.5

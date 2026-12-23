@@ -1,0 +1,16 @@
+# systemd user unit for the watchwire pusher on a Linux node. Copy to
+# ~/.config/systemd/user/watchwire-push.service and replace every <placeholder>.
+[Unit]
+Description=watchwire pusher: run this node's process checks and push them to watchwire-mcp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=<python-path> <script-path> --config <config-path>
+Restart=always
+RestartSec=10
+StandardOutput=append:<log-path>
+StandardError=append:<log-path>
+
+[Install]
+WantedBy=default.target

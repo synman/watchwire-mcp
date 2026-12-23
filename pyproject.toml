@@ -1,0 +1,21 @@
+[project]
+name = "watchwire-mcp"
+version = "0.1.0"
+description = "One MCP service that polls what agents want to watch and wakes them when it changes"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = ["mcp>=1.27,<2", "uvicorn", "starlette"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-xdist>=3.5", "pytest-timeout>=2.3", "pyyaml"]
+
+[tool.setuptools.packages.find]
+include = ["watchwire_mcp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# Parallel by default. -n 0 runs serial; -o addopts="" runs where pytest-xdist is absent.
+addopts = "-n auto --dist worksteal"
+# Per-test ceiling from pytest-timeout: a hang fails its test instead of stalling the run.
+timeout = 120

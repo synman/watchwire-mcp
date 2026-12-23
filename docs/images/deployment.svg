@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1030" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-labelledby="ti de"><title id="ti">One possible watchwire deployment</title><desc id="de">One service host polls six kinds of event hub and wakes agents on two agentic hosts. Pushers on the agentic hosts and on three deterministic hosts report to it. A fourth host checks from outside that the service host is up.</desc><defs><marker id="mh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#a35a00"/></marker><marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6b3fa0"/></marker><marker id="ms" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0b7a6b"/></marker><marker id="md" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2f5d8a"/></marker></defs><rect width="1500" height="1030" fill="#f5f6f4"/><text x="40" y="46" font-size="27" fill="#17201f" font-weight="700" text-anchor="start">One possible watchwire deployment</text>
+<text x="40" y="74" font-size="16" fill="#51605d" font-weight="400" text-anchor="start">Every host name here is made up. One service polls for everyone. Any host can run a pusher.</text>
+<text x="40" y="122" font-size="19" fill="#17201f" font-weight="650" text-anchor="start">Event hubs</text>
+<text x="40" y="143" font-size="14" fill="#51605d" font-weight="400" text-anchor="start">read by the service, never written to</text>
+<rect x="40" y="160" width="262" height="86" rx="8" fill="#ffffff" stroke="#a35a00" stroke-width="1.3" />
+<text x="53" y="184" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Chat and mail</text>
+<text x="53" y="204" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">team chats, mailbox searches,</text>
+<text x="53" y="223" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">meeting guests</text>
+<rect x="40" y="260" width="262" height="86" rx="8" fill="#ffffff" stroke="#a35a00" stroke-width="1.3" />
+<text x="53" y="284" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Work items</text>
+<text x="53" y="304" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">tickets, approvals, issue</text>
+<text x="53" y="323" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">comments, status changes</text>
+<rect x="40" y="360" width="262" height="86" rx="8" fill="#ffffff" stroke="#a35a00" stroke-width="1.3" />
+<text x="53" y="384" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Code and delivery</text>
+<text x="53" y="404" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">pull requests, releases,</text>
+<text x="53" y="423" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">pipelines, CDN activations</text>
+<rect x="40" y="460" width="262" height="86" rx="8" fill="#ffffff" stroke="#a35a00" stroke-width="1.3" />
+<text x="53" y="484" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Cloud and metrics</text>
+<text x="53" y="504" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">resource values, quotas,</text>
+<text x="53" y="523" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">any read-only MCP tool</text>
+<rect x="40" y="560" width="262" height="86" rx="8" fill="#ffffff" stroke="#a35a00" stroke-width="1.3" />
+<text x="53" y="584" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Web and certificates</text>
+<text x="53" y="604" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">status pages, JSON values,</text>
+<text x="53" y="623" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">expiry dates</text>
+<rect x="40" y="660" width="262" height="86" rx="8" fill="#ffffff" stroke="#a35a00" stroke-width="1.3" />
+<text x="53" y="684" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Knowledge store</text>
+<text x="53" y="704" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">topics another session</text>
+<text x="53" y="723" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">writes or edits</text>
+<rect x="430" y="120" width="520" height="470" rx="12" fill="#eaf1f8" stroke="#2f5d8a" stroke-width="2" />
+<text x="448" y="149" font-size="18" fill="#17201f" font-weight="650" text-anchor="start">watch-1</text>
+<text x="448" y="170" font-size="14" fill="#2f5d8a" font-weight="600" text-anchor="start">deterministic host: no agents, one service</text>
+<rect x="452" y="186" width="476" height="284" rx="10" fill="#e6f4f1" stroke="#0b7a6b" stroke-width="2" />
+<text x="470" y="213" font-size="17" fill="#0b7a6b" font-weight="700" text-anchor="start">watchwire service</text>
+<rect x="470" y="228" width="212" height="102" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="483" y="252" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Poll loop</text>
+<text x="483" y="272" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">looks every 15 s</text>
+<text x="483" y="291" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">4 chat + 4 record workers</text>
+<text x="483" y="310" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">10 s limit per round</text>
+<rect x="698" y="228" width="212" height="102" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="711" y="252" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">MCP endpoint</text>
+<text x="711" y="272" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">six watch_* tools</text>
+<text x="711" y="291" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">one bearer on every call</text>
+<text x="711" y="310" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">loopback, behind an ingress</text>
+<rect x="470" y="346" width="212" height="106" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="483" y="370" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Store (SQLite)</text>
+<text x="483" y="390" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">watches and cursors</text>
+<text x="483" y="409" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">newest 200 events each</text>
+<text x="483" y="428" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">last report per node</text>
+<rect x="698" y="346" width="212" height="106" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="711" y="370" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Wake sender</text>
+<text x="711" y="390" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">one message per owner</text>
+<text x="711" y="409" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">sent again until accepted</text>
+<rect x="452" y="492" width="476" height="76" rx="8" fill="#ffffff" stroke="#2f5d8a" stroke-width="1.3" />
+<text x="465" y="516" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">MCP servers and command line tools</text>
+<text x="465" y="536" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">chat, tickets, code host and cloud readers the poll loop calls</text>
+<rect x="1090" y="120" width="370" height="216" rx="12" fill="#f3edfa" stroke="#6b3fa0" stroke-width="2" />
+<text x="1108" y="149" font-size="18" fill="#17201f" font-weight="650" text-anchor="start">laptop-1</text>
+<text x="1108" y="170" font-size="14" fill="#6b3fa0" font-weight="600" text-anchor="start">agentic host</text>
+<rect x="1108" y="186" width="334" height="66" rx="8" fill="#ffffff" stroke="#6b3fa0" stroke-width="1.3" />
+<text x="1121" y="210" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Agent sessions</text>
+<text x="1121" y="230" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">reviewer@laptop-1, builder@laptop-1</text>
+<rect x="1108" y="262" width="162" height="58" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="1121" y="286" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Pusher</text>
+<text x="1121" y="306" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">4 checks</text>
+<rect x="1280" y="262" width="162" height="58" rx="8" fill="#ffffff" stroke="#6b3fa0" stroke-width="1.3" />
+<text x="1293" y="286" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Delivery agent</text>
+<text x="1293" y="306" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">hands over wakes</text>
+<rect x="1090" y="374" width="370" height="216" rx="12" fill="#f3edfa" stroke="#6b3fa0" stroke-width="2" />
+<text x="1108" y="403" font-size="18" fill="#17201f" font-weight="650" text-anchor="start">agents-1</text>
+<text x="1108" y="424" font-size="14" fill="#6b3fa0" font-weight="600" text-anchor="start">agentic host</text>
+<rect x="1108" y="440" width="334" height="66" rx="8" fill="#ffffff" stroke="#6b3fa0" stroke-width="1.3" />
+<text x="1121" y="464" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Agent pool</text>
+<text x="1121" y="484" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">triage, release and six more, each in tmux</text>
+<rect x="1108" y="516" width="162" height="58" rx="8" fill="#ffffff" stroke="#6b3fa0" stroke-width="1.3" />
+<text x="1121" y="540" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Delivery agent</text>
+<text x="1121" y="560" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">hands over wakes</text>
+<rect x="1280" y="516" width="162" height="58" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="1293" y="540" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Pusher</text>
+<text x="1293" y="560" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">12 checks</text>
+<text x="360" y="866" font-size="19" fill="#17201f" font-weight="650" text-anchor="start">Deterministic hosts</text>
+<text x="546" y="866" font-size="14" fill="#51605d" font-weight="400" text-anchor="start">no agents, only a pusher and the work it watches</text>
+<rect x="360" y="700" width="256" height="138" rx="12" fill="#eaf1f8" stroke="#2f5d8a" stroke-width="2" />
+<text x="376" y="728" font-size="18" fill="#17201f" font-weight="650" text-anchor="start">db-1</text>
+<text x="600" y="728" font-size="14" fill="#2f5d8a" font-weight="600" text-anchor="end">database</text>
+<rect x="374" y="746" width="228" height="72" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="387" y="770" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Pusher</text>
+<text x="387" y="790" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">checks: units up, logs, backup</text>
+<rect x="636" y="700" width="256" height="138" rx="12" fill="#eaf1f8" stroke="#2f5d8a" stroke-width="2" />
+<text x="652" y="728" font-size="18" fill="#17201f" font-weight="650" text-anchor="start">batch-1</text>
+<text x="876" y="728" font-size="14" fill="#2f5d8a" font-weight="600" text-anchor="end">nightly jobs</text>
+<rect x="650" y="746" width="228" height="72" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="663" y="770" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Pusher</text>
+<text x="663" y="790" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">checks: heartbeats, log errors</text>
+<rect x="912" y="700" width="256" height="138" rx="12" fill="#eaf1f8" stroke="#2f5d8a" stroke-width="2" />
+<text x="928" y="728" font-size="18" fill="#17201f" font-weight="650" text-anchor="start">nas-1</text>
+<text x="1152" y="728" font-size="14" fill="#2f5d8a" font-weight="600" text-anchor="end">file server</text>
+<rect x="926" y="746" width="228" height="72" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="939" y="770" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Pusher</text>
+<text x="939" y="790" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">checks: containers, clean boot</text>
+<rect x="1204" y="700" width="256" height="138" rx="12" fill="#eaf1f8" stroke="#2f5d8a" stroke-width="2" />
+<text x="1220" y="728" font-size="18" fill="#17201f" font-weight="650" text-anchor="start">edge-1</text>
+<text x="1444" y="728" font-size="14" fill="#2f5d8a" font-weight="600" text-anchor="end">elsewhere</text>
+<rect x="1218" y="746" width="228" height="72" rx="8" fill="#ffffff" stroke="#0b7a6b" stroke-width="1.3" />
+<text x="1231" y="770" font-size="15.5" fill="#17201f" font-weight="600" text-anchor="start">Outside check</text>
+<text x="1231" y="790" font-size="13.5" fill="#51605d" font-weight="400" text-anchor="start">is watch-1 itself still up?</text>
+<path d="M452 530 C 380 530, 372 203, 306 203" fill="none" stroke="#a35a00" stroke-width="2.2" marker-end="url(#mh)" />
+<path d="M452 530 C 380 530, 372 303, 306 303" fill="none" stroke="#a35a00" stroke-width="2.2" marker-end="url(#mh)" />
+<path d="M452 530 C 380 530, 372 403, 306 403" fill="none" stroke="#a35a00" stroke-width="2.2" marker-end="url(#mh)" />
+<path d="M452 530 C 380 530, 372 503, 306 503" fill="none" stroke="#a35a00" stroke-width="2.2" marker-end="url(#mh)" />
+<path d="M452 530 C 380 530, 372 603, 306 603" fill="none" stroke="#a35a00" stroke-width="2.2" marker-end="url(#mh)" />
+<path d="M452 530 C 380 530, 372 703, 306 703" fill="none" stroke="#a35a00" stroke-width="2.2" marker-end="url(#mh)" />
+<text x="366" y="132" font-size="14" fill="#a35a00" font-weight="600" text-anchor="middle">reads, about</text>
+<text x="366" y="150" font-size="14" fill="#a35a00" font-weight="600" text-anchor="middle">once a minute</text>
+<path d="M1104 205 C 1040 205, 1000 250, 914 250" fill="none" stroke="#0b7a6b" stroke-width="2.2" marker-end="url(#ms)" />
+<rect x="965.4" y="171" width="101.19999999999999" height="22" rx="5" fill="#ffffff" stroke="#ffffff" stroke-width="0" />
+<text x="1016" y="187" font-size="14" fill="#0b7a6b" font-weight="600" text-anchor="middle">adds a watch</text>
+<path d="M1104 292 C 1040 292, 1000 300, 914 300" fill="none" stroke="#2f5d8a" stroke-width="2.2" marker-end="url(#md)" />
+<rect x="979.15" y="281" width="65.69999999999999" height="22" rx="5" fill="#ffffff" stroke="#ffffff" stroke-width="0" />
+<text x="1012" y="297" font-size="14" fill="#2f5d8a" font-weight="600" text-anchor="middle">reports</text>
+<path d="M910 376 C 1000 340, 1361 380, 1361 324" fill="none" stroke="#6b3fa0" stroke-width="2.2" marker-end="url(#ma)" />
+<rect x="996.25" y="343" width="51.5" height="22" rx="5" fill="#ffffff" stroke="#ffffff" stroke-width="0" />
+<text x="1022" y="359" font-size="14" fill="#6b3fa0" font-weight="600" text-anchor="middle">wakes</text>
+<path d="M910 420 C 1000 420, 1010 545, 1104 545" fill="none" stroke="#6b3fa0" stroke-width="2.2" marker-end="url(#ma)" />
+<rect x="984.25" y="467" width="51.5" height="22" rx="5" fill="#ffffff" stroke="#ffffff" stroke-width="0" />
+<text x="1010" y="483" font-size="14" fill="#6b3fa0" font-weight="600" text-anchor="middle">wakes</text>
+<path d="M1361 574 C 1361 640, 1010 650, 938 594" fill="none" stroke="#2f5d8a" stroke-width="2.2" marker-end="url(#md)" />
+<path d="M488 700 L 488 594" fill="none" stroke="#2f5d8a" stroke-width="2.2" marker-end="url(#md)" />
+<path d="M764 700 L 764 594" fill="none" stroke="#2f5d8a" stroke-width="2.2" marker-end="url(#md)" />
+<path d="M1040 700 C 1040 640, 840 670, 840 594" fill="none" stroke="#2f5d8a" stroke-width="2.2" marker-end="url(#md)" />
+<path d="M1332 700 C 1332 650, 900 700, 900 594" fill="none" stroke="#2f5d8a" stroke-width="2.2" marker-end="url(#md)" stroke-dasharray="6 5"/>
+<text x="626" y="640" font-size="14" fill="#2f5d8a" font-weight="600" text-anchor="middle">reports every 60 s,</text>
+<text x="626" y="659" font-size="14" fill="#2f5d8a" font-weight="600" text-anchor="middle">gets its check list back</text>
+<rect x="40" y="894" width="1420" height="92" rx="10" fill="#ffffff" stroke="#b9c5c1" stroke-width="1.2" />
+<rect x="62" y="914" width="24" height="24" rx="6" fill="#f3edfa" stroke="#6b3fa0" stroke-width="2" />
+<text x="98" y="926" font-size="15.5" fill="#17201f" font-weight="650" text-anchor="start">Agentic host</text>
+<text x="98" y="947" font-size="14" fill="#51605d" font-weight="400" text-anchor="start">agents run here and get woken</text>
+<rect x="414" y="914" width="24" height="24" rx="6" fill="#eaf1f8" stroke="#2f5d8a" stroke-width="2" />
+<text x="450" y="926" font-size="15.5" fill="#17201f" font-weight="650" text-anchor="start">Deterministic host</text>
+<text x="450" y="947" font-size="14" fill="#51605d" font-weight="400" text-anchor="start">plain services and scheduled jobs</text>
+<rect x="766" y="914" width="24" height="24" rx="6" fill="#e6f4f1" stroke="#0b7a6b" stroke-width="2" />
+<text x="802" y="926" font-size="15.5" fill="#17201f" font-weight="650" text-anchor="start">watchwire part</text>
+<text x="802" y="947" font-size="14" fill="#51605d" font-weight="400" text-anchor="start">service, pusher or outside check</text>
+<rect x="1118" y="914" width="24" height="24" rx="6" fill="#fdf3e5" stroke="#a35a00" stroke-width="2" />
+<text x="1154" y="926" font-size="15.5" fill="#17201f" font-weight="650" text-anchor="start">Event hub</text>
+<text x="1154" y="947" font-size="14" fill="#51605d" font-weight="400" text-anchor="start">where things happen</text>
+<text x="62" y="973" font-size="14" fill="#51605d" font-weight="400" text-anchor="start">A process check runs on the host being watched. Everything else is polled from watch-1, so a hub needs nothing installed.</text></svg>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.watchwire-push</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>&lt;python-path&gt;</string>
+        <string>&lt;script-path&gt;</string>
+        <string>--config</string>
+        <string>&lt;config-path&gt;</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>&lt;directory-holding-tmux&gt;:/usr/bin:/bin</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>&lt;stdout-log-path&gt;</string>
+    <key>StandardErrorPath</key>
+    <string>&lt;stderr-log-path&gt;</string>
+</dict>
+</plist>

@@ -1,0 +1,13 @@
+{
+  "_note": "The checks come from the service's process watches (the union of this node's active process watches), so there is no check list to maintain here. Probes are commands this node defines; a watch's probe check names one, and it is true when the command exits 0.",
+  "node": "node-a",
+  "url": "https://<service-host>/mcp",
+  "interval": 60,
+  "bad_checks": 2,
+  "probes": {
+    "uptime-over-15m": ["/usr/local/bin/uptime-over", "900"],
+    "up-15m": ["/usr/bin/python3", "/opt/watchwire-mcp/pusher/probes/host_probes.py", "uptime-over", "900"],
+    "no-failed-units": ["/usr/bin/python3", "/opt/watchwire-mcp/pusher/probes/host_probes.py", "no-failed-units"],
+    "media-encoder-not-stuck": ["/usr/bin/python3", "/opt/watchwire-mcp/pusher/probes/host_probes.py", "process-not-stuck", "media-encoder", "900", "/var/lib/watchwire-push/media-encoder.json"]
+  }
+}

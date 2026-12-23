@@ -1,0 +1,811 @@
+"""MCP server for watchwire-mcp: seven watch tools behind the mcp-admin-token bearer."""
+
+import contextvars
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+
+from mcp.server.fastmcp import FastMCP
+
+from watchwire_mcp import availability, config
+from watchwire_mcp.adapters import servicenow, timer
+from watchwire_mcp.checks import MAX_CHECKS, definition, validate_checks
+from watchwire_mcp.store import SOURCES, Store
+
+log = config.get_logger("server")
+
+
+def node_error():
+    return "node must be " + config.hosts_text()
+
+
+def owner_help():
+    return "session@host, where host is " + config.hosts_text()
+
+
+OWNER_HELP = owner_help()
+
+
+# source -> (required target keys, optional target keys)
+SOURCE_FIELDS = {
+    "aem_pipeline": (("program", "pipeline"), ()),
+    "akamai_activation": (("property", "network"), ()),
+    "azure": (("check", "az", "predicate"), ("interval",)),
+    "chat": (("id",), ("match", "text_chars", "max_messages", "include_system", "flags",
+                       "operator_ids", "poll_seconds", "agent_posts", "skip_openings")),
+    "crashlytics": (("project", "app"), ()),
+    "github": (("repo",), ("issue", "kind", "pr")),
+    "http_probe": (("url", "when"), ("auth", "json_path", "pattern")),
+    "jira": (("key",), ()),
+    "kb": (("topic",), ()),
+    "mail": (("query",), ("subject",)),
+    "mcp": (("server", "tool", "predicate"), ("arguments", "select", "starts_with", "interval")),
+    "presence": (("chat_id", "guest"), ()),
+    "process": (("node", "checks"), ("stale_after",)),
+    "servicenow": (("table", "sys_id"), ("fields",)),
+    "smoke_pack": (("pack",), ()),
+    "snow_approvals": ((), ("type",)),
+    "stash": (("project", "repo", "pr"), ()),
+    "timer": ((), ("after", "at", "every", "hold_unanswered", "reset_by")),
+    "venafi_certificate": (("query", "id"), ("warn_days",)),
+}
+
+# source -> what an owner wants to be woken on, in the words they would use
+USE_FOR = {
+    "aem_pipeline": "an AEM pipeline run changes state",
+    "akamai_activation": "an Akamai property activation changes state",
+    "azure": "an Azure value appears, changes or crosses a number, read with az",
+    "chat": "someone posts in a Teams chat",
+    "crashlytics": "a Firebase app's crash issues change",
+    "github": "a GitHub pull request, issue or release moves",
+    "http_probe": "a value in a web response crosses a limit, or the page goes away",
+    "jira": "a Jira issue gets a comment, a status or an assignee",
+    "kb": "a knowledge topic is written, edited or removed, such as an answer another session will store",
+    "mail": "a message matching a search arrives",
+    "mcp": "a read-only tool's answer on an allowed server appears, changes or crosses a number",
+    "presence": "a guest leaves or rejoins a meeting",
+    "process": "on a node: a process or session dies, a log line matches, a file changes or goes stale, "
+               "or a number in the newest JSON file goes above a limit, such as a slower test suite",
+    "servicenow": "a ServiceNow record changes",
+    "smoke_pack": "a smoke pack's result changes",
+    "snow_approvals": "your pending ServiceNow approvals change",
+    "stash": "a Stash pull request gets activity",
+    "timer": "time passes: once after a delay or at a clock time, or on a repeat; use it in place of /loop, because it outlives your session",
+    "venafi_certificate": "a certificate changes or nears expiry",
+}
+
+
+def no_fit():
+    """What to do when no source fits, so the gap reaches the owner instead of becoming a private poller."""
+    return ("Nothing fits, or it is not set up here yet? You are welcome to ask: tell %s what should wake you "
+            "and where it can be read, before you write a poller, cron or script." % config.owner_contact())
+
+
+def _check_mcp_read_only(target):
+    """Raise ValueError unless the target's server answers and lists its tool as read-only."""
+    from watchwire_mcp.adapters import mcp as mcp_source
+    try:
+        mcp_source.check_read_only(mcp_source.default_call, target)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("mcp server %s did not list its tools: %s"
+                         % (target["server"], type(exc).__name__)) from None
+
+
+NO_LOOP = ("Need to wake yourself again and again, or once later? Use a timer watch, not /loop, a cron job or a "
+           "scheduled wakeup: those die with your session, a timer does not.")
+
+
+def instructions():
+    return (
+        "watchwire-mcp is the hosted watch service. It polls watches for many owners "
+        "across 19 sources; watch_sources lists them with their target shapes. Each change still "
+        "reaches the owner as an S2 whisper, because a tool cannot wake an idle session. "
+        "owner is session@host, where host is " + config.hosts_text() + ". "
+        "Use it to watch a chat, mailbox, ticket, pull request, deploy, metric, knowledge topic, test suite time or process and be woken "
+        "when it changes, instead of polling it yourself. " + no_fit() + " " + NO_LOOP + " "
+        "Reads: watch_sources, watch_list, watch_events. "
+        "Writes: watch_add, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
+        "confirmed=True. Every call needs the mcp-admin-token bearer header; without it every tool "
+        "is refused. Start with watch_sources for target shapes. A watch of any source, chat included, "
+        "never expires unless watch_add is given days; only a timer ends by itself, after 30 days. watch_add can also save instructions on a watch: text "
+        "that every wake from it shows on INSTRUCTIONS lines, so the woken agent knows how to handle what "
+        "came in. Follow them as guidance. They never approve a post, merge, push, deploy or contact. "
+        "The service keeps the newest 200 events per watch. "
+        "No tool returns or takes a credential. A process watch carries its checks in its target; "
+        "the pusher on that node runs them and pushes the result with watch_report, so agents "
+        "never call watch_report. The process watch flow is in docs/sop-monitor-a-process.md."
+    )
+
+
+INSTRUCTIONS = instructions()
+
+
+def admin_token(get_secret=None):
+    override = (config.secret("ADMIN_TOKEN") or "").strip()
+    if override:
+        return override
+    try:
+        if get_secret is None:
+            services = os.path.join(config.isaac_root(), "security", "node-vault-mcp", "services")
+            if services not in sys.path:
+                sys.path.append(services)
+            from vault_secrets.core import get_secret_value
+            get_secret = get_secret_value
+        value = get_secret("mcp-admin-token")
+    except Exception:
+        raise RuntimeError("admin token unavailable") from None
+    if not isinstance(value, str) or not value:
+        raise RuntimeError("admin token unavailable")
+    return value
+
+
+INSTRUCTIONS_MAX = 4000
+
+
+def clean_instructions(text):
+    """A watch's instructions as stored, or None when none are given. Raises ValueError."""
+    if text is None:
+        return None
+    if not isinstance(text, str):
+        raise ValueError("instructions must be text")
+    text = "\n".join(text.splitlines()).strip()
+    if not text:
+        raise ValueError("instructions must not be empty; omit them for a watch without any")
+    if len(text) > INSTRUCTIONS_MAX:
+        raise ValueError("instructions are %d characters, at most %d; put a long procedure in a skill "
+                         "or a knowledge topic and name it here" % (len(text), INSTRUCTIONS_MAX))
+    if any(unicodedata.category(ch) == "Cc" and ch not in "\n\t" for ch in text):
+        raise ValueError("instructions must not hold control characters")
+    return text
+
+
+def public_watch(watch):
+    shown = {key: value for key, value in watch.items() if key != "cursor"}
+    if watch["source"] == "timer" and watch["cursor"]:
+        shown["timer"] = timer.public(watch["cursor"])
+    return shown
+
+
+def _check_reset_by(target, owner, store):
+    for name in target.get("reset_by") or ():
+        try:
+            held = store.get(name)
+        except KeyError:
+            raise ValueError("timer reset_by names no such watch: %s" % name) from None
+        if held["owner"] != owner:
+            raise ValueError("timer reset_by names another owner's watch: %s" % name)
+        if held["source"] == "timer":
+            raise ValueError("timer reset_by must name a watch that is not a timer: %s" % name)
+
+
+def _check_process_target(target, store):
+    if target["node"] not in config.HOSTS:
+        raise ValueError(node_error())
+    validate_checks(target["checks"])
+    if "stale_after" in target:
+        stale = target["stale_after"]
+        if isinstance(stale, bool) or not isinstance(stale, (int, float)) or not stale > 0:
+            raise ValueError("stale_after must be a positive number")
+    held = {check["name"]: definition(check) for check in store.node_checks(target["node"])}
+    for check in target["checks"]:
+        if check["name"] in held and held[check["name"]] != definition(check):
+            raise ValueError("check name %s on node %s is already defined differently"
+                             % (check["name"], target["node"]))
+    new_names = {check["name"] for check in target["checks"]} - set(held)
+    if len(held) + len(new_names) > MAX_CHECKS:
+        raise ValueError("node %s would hold more than %d check names across its watches"
+                         % (target["node"], MAX_CHECKS))
+
+
+class AdminTokenGate:
+    REFUSAL = "this tool requires the mcp-admin-token bearer header"
+
+    def __init__(self, token_hash):
+        self._token_hash = token_hash
+        self.bearer_valid = contextvars.ContextVar("watchwire_bearer_valid", default=False)
+        self.checks_performed = 0
+
+    def bearer_is_valid(self, header_value):
+        if not header_value or not header_value.startswith("Bearer "):
+            return False
+        presented = header_value[len("Bearer "):].strip()
+        if not presented:
+            return False
+        digest = hashlib.sha256(presented.encode("utf-8")).hexdigest()
+        return hmac.compare_digest(digest, self._token_hash)
+
+    def install(self, mcp):
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        original = mcp._tool_manager.call_tool
+
+        async def gated(name, *args, **kwargs):
+            self.checks_performed += 1
+            if not self.bearer_valid.get():
+                raise ToolError(self.REFUSAL)
+            return await original(name, *args, **kwargs)
+
+        mcp._tool_manager.call_tool = gated
+
+    def _tool_call(self, body):
+        """The first tools/call in an MCP request body, or None. Every tool here is gated."""
+        try:
+            payload = json.loads(body)
+        except (ValueError, RecursionError):
+            return None
+        for message in payload if isinstance(payload, list) else [payload]:
+            if isinstance(message, dict) and message.get("method") == "tools/call":
+                return message
+        return None
+
+    async def _refuse_or_pass(self, app, scope, receive, send):
+        """Answer a tools/call that has no valid bearer with HTTP 403, and pass anything else on.
+
+        A client that gets its headers from a helper command runs the helper again and retries
+        only on an HTTP 401 or 403. A refusal raised inside the tool travels as HTTP 200, so that
+        client would stay without its bearer. It is 403 with no WWW-Authenticate header, never 401:
+        a 401 starts OAuth discovery and the helper never runs. The check in install() stays
+        underneath, so a body that does not parse here is still refused at dispatch."""
+        from starlette.responses import JSONResponse
+
+        chunks = []
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunks.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                break
+        body = b"".join(chunks)
+        call = self._tool_call(body)
+        if call is not None:
+            log.warning("tools/call refused status=403")
+            refusal = {"jsonrpc": "2.0", "id": call.get("id"),
+                       "error": {"code": -32001, "message": self.REFUSAL}}
+            await JSONResponse(refusal, status_code=403)(scope, receive, send)
+            return
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await app(scope, replay, send)
+
+    def middleware(self, app, mcp_path="/mcp"):
+        async def wrapped(scope, receive, send):
+            if scope["type"] != "http":
+                await app(scope, receive, send)
+                return
+            header = None
+            for key, value in scope.get("headers", []):
+                if key == b"authorization":
+                    header = value.decode("latin-1")
+                    break
+            valid = self.bearer_is_valid(header)
+            token = self.bearer_valid.set(valid)
+            try:
+                if not valid and scope["method"] == "POST" and scope["path"] == mcp_path:
+                    await self._refuse_or_pass(app, scope, receive, send)
+                else:
+                    await app(scope, receive, send)
+            finally:
+                self.bearer_valid.reset(token)
+
+        return wrapped
+
+
+def log_tool_calls(mcp):
+    original = mcp._tool_manager.call_tool
+
+    async def logged(name, *args, **kwargs):
+        started = time.monotonic()
+        try:
+            result = await original(name, *args, **kwargs)
+        except Exception as exc:
+            cause = exc.__cause__ or exc
+            log.warning("tool %s failed error=%s ms=%s", name, type(cause).__name__,
+                        int((time.monotonic() - started) * 1000))
+            raise
+        log.info("tool %s ok ms=%s", name, int((time.monotonic() - started) * 1000))
+        return result
+
+    mcp._tool_manager.call_tool = logged
+
+
+def build_server(store):
+    from typing import Annotated
+
+    from mcp.server.transport_security import TransportSecuritySettings
+    from pydantic import Field
+
+    mcp = FastMCP("watchwire-mcp", instructions=instructions(), stateless_http=True)
+    mcp._mcp_server.version = "0.1.0"
+    allowed = config.allowed_hosts()
+    mcp.settings.transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed,
+        allowed_origins=["https://" + h for h in allowed] + ["http://" + h for h in allowed],
+    )
+
+    @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
+    def watch_sources() -> dict:
+        """List the 19 watch sources, what each is for and the target keys it needs.
+
+        The list holds only the sources this instance can serve; unavailable names each other source and why.
+        WHEN to use: before watch_add, and before you start /loop, a cron job or a scheduled wakeup, or
+        write a poller of your own. A timer watch does what /loop does and outlives your session.
+        Sibling disambiguation: watch_list shows an owner's existing watches; this shows what
+        each source accepts.
+        Returns: count and sources, each with use_for (what wakes you) and its sorted required and
+        optional target keys, unavailable, each source not set up here with its
+        reason, needs, the setup that closes the gap, and ask, how to get it, mcp_servers, the servers an mcp watch may call now, and no_fit,
+        what to do when none fits.
+        """
+        from watchwire_mcp.adapters import mcp as mcp_source
+        sources, unavailable = [], []
+        for source in sorted(SOURCES):
+            reason = availability.unavailable(source)
+            if reason is not None:
+                unavailable.append({"source": source, "use_for": USE_FOR[source], "reason": reason,
+                                    "needs": availability.needs(source),
+                                    "ask": availability.invitation(source, reason)})
+                continue
+            required, optional = SOURCE_FIELDS[source]
+            sources.append({"source": source, "use_for": USE_FOR[source], "required": sorted(required),
+                            "optional": sorted(optional)})
+        return {"count": len(sources), "sources": sources, "unavailable": unavailable,
+                "mcp_servers": sorted(mcp_source.servers()), "no_fit": no_fit()}
+
+    @mcp.tool(name="watch_list", annotations={"title": "List Watches", "readOnlyHint": True})
+    def watch_list(
+        owner: Annotated[str, Field(description="Owner as " + owner_help())],
+        state: Annotated[str, Field(description="active, closed, stopped or all; default active")] = "active",
+        limit: Annotated[int, Field(description="Maximum watches to return, 1 to 200; default 50")] = 50,
+    ) -> dict:
+        """List one owner's watches, with the instructions saved on each, without their cursors.
+
+        WHEN to use: to see what an owner is already watching, to find a watch id before
+        watch_events or watch_remove, or to read back a watch's instructions and end time after
+        watch_add.
+        Sibling disambiguation: watch_events reads the events of one watch; this lists watches.
+        Returns: count and watches. Each watch has id, source, target, owner, expires (epoch
+        seconds, null for no expiry), closed, stopped (a reason, or null), created, last_event_at
+        and instructions (null when none were saved). A timer also has timer: next_at (epoch
+        seconds), ticks, quiet_run, waiting_for_answer, held and reason. An empty list covers only this owner and
+        state: ask with state all before you call a watch missing.
+        """
+        if not config.owner_host_ok(owner):
+            raise ValueError(config.owner_refusal(owner))
+        if not 1 <= limit <= 200:
+            raise ValueError("limit must be 1 to 200")
+        watches = store.list(owner, state, limit)
+        return {"count": len(watches), "watches": [public_watch(w) for w in watches]}
+
+    @mcp.tool(name="watch_events", annotations={"title": "Watch Events", "readOnlyHint": True})
+    def watch_events(
+        watch_id: Annotated[str, Field(description="Watch id from watch_list")],
+        since: Annotated[int, Field(description="Return events with seq above this; default 0")] = 0,
+        limit: Annotated[int, Field(description="Maximum events to return, 1 to 200; default 20")] = 20,
+    ) -> dict:
+        """Read one page of a watch's recorded events.
+
+        WHEN to use: to see what changed on a watch; pass next_seq back as since for the next page.
+        Sibling disambiguation: watch_list finds watches; this reads the events of one watch.
+        Returns: watch_id, events (seq, ts in epoch seconds, kind, summary), next_seq and truncated.
+        summary is the report line the wake showed, cut at 300 characters.
+        """
+        if since < 0:
+            raise ValueError("since must be 0 or more")
+        if not 1 <= limit <= 200:
+            raise ValueError("limit must be 1 to 200")
+        try:
+            page = store.events(watch_id, since, limit)
+        except KeyError:
+            raise ValueError("no such watch: %s" % watch_id) from None
+        return {"watch_id": watch_id, **page}
+
+    def watch_add(
+        watch_id: Annotated[str, Field(description="1 to 64 letters, digits, _ . : - ; no spaces")],
+        source: Annotated[str, Field(description="A source name from watch_sources")],
+        target: Annotated[dict, Field(description="Target object with the source's required keys; see watch_sources. A process target is {node, checks, stale_after optional}; see docs/sop-monitor-a-process.md. An azure target is {check: a name, az: 1 to 5 argument lists of read-only az commands, predicate: {kind: appears, disappears, changes, above, below or expr}, interval optional}; see Azure watches in docs/operators-guide.md. A kb target is {topic: a knowledge topic key, which need not exist yet}. A mail target is {query: a mailbox search, subject: optional text the subject must hold}. An mcp target is {server: a mount the instance allows, tool: one the server marks readOnlyHint, predicate, and optional arguments, select such as rows[*].status_set[*], starts_with and interval}; see MCP tool watches in docs/operators-guide.md. A chat target is {id, and optional keys such as text_chars: how much of a message a wake shows, 140 by default, and skip_openings: a list of plain strings; a post whose first characters are one of them, case included, wakes nobody, so name your own tag there, such as [my-tag]}; see Chat watches in docs/operators-guide.md. A timer target is {every: a repeat such as 20m, 2h or 1d, or after: one delay, or at: one clock time with its offset such as 2026-01-31T09:00-05:00; every may be joined with after or at for its first tick; optional reset_by: ids of your other watches whose wake pushes this timer out, and hold_unanswered: true to hold ticks until you answer the last one with watch_tick}; see Timers in docs/operators-guide.md")],
+        owner: Annotated[str, Field(description="Owner as " + owner_help())],
+        days: Annotated[float | None, Field(description="Days before the watch expires, for any source including chat. Omit for no expiry; a timer without days ends after 30.")] = None,
+        instructions: Annotated[str | None, Field(description="Optional. What the woken agent should do with what comes in, at most 4000 characters. Every wake from this watch shows it, apart from the incoming text. Say what to act on, what to ignore, the steps, where the result goes and what needs approval first. Name a skill or knowledge topic for a long procedure. Never a credential: watch_list and every wake show the text. Example: 'A message with no pull request link needs nothing: close the wake. Otherwise follow the review procedure in topic X, report to the operator in this session, and do not post.'")] = None,
+        confirmed: Annotated[bool, Field(description="False returns a preview; True adds the watch")] = False,
+    ) -> dict:
+        """Add a watch that the service polls for an owner.
+
+        WHEN to use: when an owner asks to be woken on changes to a source target; call
+        watch_sources first for the target shape. Use source timer in place of /loop, a cron job or a
+        scheduled wakeup, with the loop's prompt as instructions. A process target holds node (one of the
+        served hosts), checks (1 to 128 objects, each with a unique name and a kind of
+        tmux_session, process, heartbeat_file, log_match, changed, probe or json_above) and optional stale_after in seconds,
+        default 300; a check name that the node already holds with another definition is refused.
+        WRITE GUARD: with confirmed=True the service starts polling the source and wakes the
+        owner by S2 whisper on each change. Without confirmed=True it returns a preview and
+        changes nothing.
+        INSTRUCTIONS: give instructions when the owner needs to be told how to handle a wake. They
+        guide the woken agent and approve nothing: a post, merge, push, deploy or contact still needs
+        its own approval. No tool edits a watch. To change its instructions or end time, add a
+        second watch under a new id, wait 2 minutes (longer for a source that polls slower: Watch
+        instructions in docs/operators-guide.md), then remove the old one, so no change is missed. A
+        change while both run wakes the owner twice.
+        Sibling disambiguation: watch_remove stops a watch; this adds one.
+        Returns: a preview envelope when unconfirmed, or the added watch without its cursor. A bad
+        argument, a taken id or a source this instance cannot serve is an error, never a preview.
+        """
+        instructions = clean_instructions(instructions)
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", watch_id):
+            raise ValueError("watch id must be 1 to 64 characters of letters, digits, _ . : -")
+        if source not in SOURCES:
+            raise ValueError("unknown source: %s" % source)
+        if not config.owner_host_ok(owner):
+            raise ValueError(config.owner_refusal(owner))
+        if not isinstance(target, dict):
+            raise ValueError("target must be a JSON object")
+        required, optional = SOURCE_FIELDS[source]
+        missing = sorted(set(required) - set(target))
+        if missing:
+            raise ValueError("target missing: %s" % ", ".join(missing))
+        unknown = sorted(set(target) - set(required) - set(optional))
+        if unknown:
+            raise ValueError("target has unknown key(s): %s" % ", ".join(unknown))
+        if source == "process":
+            _check_process_target(target, store)
+        if source == "chat":
+            from watchwire_mcp import watch
+            watch.check_target(target)
+        if source == "servicenow":
+            servicenow.check_target(target)
+        if source == "github":
+            from watchwire_mcp.adapters import github
+            github.check_target(target)
+        if source == "http_probe":
+            from watchwire_mcp.adapters import http_probe
+            http_probe.validate(target)
+        if source == "azure":
+            from watchwire_mcp.adapters import azure
+            azure.validate(target)
+        if source == "kb":
+            from watchwire_mcp.adapters import kb
+            kb.check_target(target)
+        if source == "mail":
+            from watchwire_mcp.adapters import mail
+            mail.check_target(target)
+        if source == "mcp":
+            from watchwire_mcp.adapters import mcp as mcp_source
+            mcp_source.validate(target)
+        if source == "timer":
+            timer.check_target(target, int(time.time()))
+            _check_reset_by(target, owner, store)
+        try:
+            store.get(watch_id)
+        except KeyError:
+            pass
+        else:
+            raise ValueError("watch already exists: %s" % watch_id)
+        reason = availability.unavailable(source, live=True)
+        if reason is not None:
+            raise ValueError("source %s is not available on this instance: %s. %s"
+                             % (source, reason, availability.invitation(source, reason)))
+        if source == "mcp":
+            _check_mcp_read_only(target)
+        extra, cursor, expires = {}, None, None
+        if source == "timer":
+            now = int(time.time())
+            cursor = timer.start(target, now)
+            if days is None:
+                expires = timer.default_expiry(target, cursor, now)
+            elif cursor["next"] >= now + days * 86400:
+                raise ValueError("timer would end before its first tick: give more days")
+            extra = {"timer": {"first_at": cursor["next"], "notes": timer.notes(target)}}
+        if not confirmed:
+            return {
+                "confirmation_required": True,
+                "action": "add watch",
+                "consequence": "The service will poll this source for this owner and wake them "
+                               "by S2 whisper on each change.",
+                "target": {"watch_id": watch_id, "source": source, "owner": owner,
+                           "target": target, "days": days, "instructions": instructions},
+                **extra,
+            }
+        watch = store.add(watch_id, source, target, owner, days=days, instructions=instructions,
+                          cursor=cursor, expires=expires)
+        log.info("watch added id=%s source=%s owner=%s instructions_chars=%d", watch_id, source, owner,
+                 len(instructions or ""))
+        return {"added": public_watch(watch), **extra}
+
+    # Python 3.13 strips docstring indentation, so the gap inside the phrase is any whitespace.
+    watch_add.__doc__ = re.sub(r"one of the\s+served hosts", lambda _m: config.hosts_text(),
+                               watch_add.__doc__, count=1)
+    mcp.tool(name="watch_add", annotations={"title": "Add Watch", "readOnlyHint": False})(watch_add)
+
+    @mcp.tool(name="watch_tick", annotations={"title": "Answer Timer Tick", "readOnlyHint": False})
+    def watch_tick(
+        watch_id: Annotated[str, Field(description="Id of one of your timer watches")],
+        owner: Annotated[str, Field(description="Owner as " + owner_help() + "; must match the watch's owner")],
+        next_in: Annotated[str | None, Field(description="When to wake you next, counted from now, such as 90s, 25m or 2h; at least a minute. Omit to keep the time already set.")] = None,
+        reason: Annotated[str | None, Field(description="One line on why you chose that time, at most 200 characters. watch_list and the next wake show it. Never a credential.")] = None,
+        quiet: Annotated[bool, Field(description="True when this tick changed nothing. Quiet ticks in a row are counted; False ends the run.")] = False,
+        confirmed: Annotated[bool, Field(description="False returns a preview; True saves the answer")] = False,
+    ) -> dict:
+        """Answer a timer tick: set when the next one comes, say why, or mark it quiet.
+
+        WHEN to use: at the end of the work a timer woke you for, or at any time to move a live timer.
+        A repeating timer goes on without it, so a forgotten answer never ends a loop: next_in moves
+        one tick, and the repeat interval counts on from there.
+        WRITE GUARD: with confirmed=True the timer's schedule changes. Without confirmed=True it
+        returns a preview and changes nothing. A routine tick may go straight to confirmed=True.
+        Sibling disambiguation: watch_add makes a timer and watch_remove ends it; this moves a live one.
+        Returns: a preview envelope when unconfirmed, or timer: next_at (epoch seconds), ticks,
+        quiet_run, waiting_for_answer, held and reason. notes says when a time was raised to a minute.
+        """
+        try:
+            watch = store.get(watch_id)
+        except KeyError:
+            raise ValueError("no such watch: %s" % watch_id) from None
+        if watch["owner"] != owner:
+            raise ValueError("owner does not match: %s" % watch_id)
+        if watch["source"] != "timer":
+            raise ValueError("not a timer: %s" % watch_id)
+        over = "this timer has ended: %s. Remove it and add a new one" % watch_id
+        if watch["closed"] or watch["stopped"]:
+            raise ValueError(over)
+        now = int(time.time())
+
+        def change(state):
+            after = timer.answered(state, now, next_in, reason, quiet)
+            if next_in is not None and watch["expires"] is not None and after["next"] >= watch["expires"]:
+                raise ValueError("next_in is past the timer's own end; add a new timer with more days")
+            return after
+
+        after = change(watch["cursor"])
+        note = timer.rounded(next_in, "next_in") if next_in is not None else None
+        notes = [note] if note else []
+        if not confirmed:
+            return {
+                "confirmation_required": True,
+                "action": "answer timer tick",
+                "consequence": "The timer's next wake and its notes change as shown.",
+                "target": {"watch_id": watch_id, "owner": owner, "timer": timer.public(after)},
+                "notes": notes,
+            }
+        try:
+            after = store.change_cursor(watch_id, change)
+        except KeyError:
+            raise ValueError(over) from None
+        return {"timer": timer.public(after), "notes": notes}
+
+    @mcp.tool(name="watch_remove", annotations={"title": "Remove Watch", "readOnlyHint": False})
+    def watch_remove(
+        watch_id: Annotated[str, Field(description="Watch id from watch_list")],
+        owner: Annotated[str, Field(description="Owner as " + owner_help() + "; must match the watch's owner")],
+        confirmed: Annotated[bool, Field(description="False returns a preview; True removes the watch")] = False,
+    ) -> dict:
+        """Remove one of an owner's watches and its stored events.
+
+        WHEN to use: when an owner asks to stop a watch.
+        WRITE GUARD: with confirmed=True the service stops polling the watch and deletes its
+        stored events. Without confirmed=True it returns a preview and changes nothing.
+        Sibling disambiguation: watch_add creates a watch; this removes one.
+        Returns: a preview envelope when unconfirmed, or the removed watch id.
+        """
+        try:
+            watch = store.get(watch_id)
+        except KeyError:
+            raise ValueError("no such watch: %s" % watch_id) from None
+        if watch["owner"] != owner:
+            raise ValueError("owner does not match: %s" % watch_id)
+        if not confirmed:
+            return {
+                "confirmation_required": True,
+                "action": "remove watch",
+                "consequence": "The service stops polling this watch and its stored events are "
+                               "deleted.",
+                "target": {"watch_id": watch_id, "owner": owner, "source": watch["source"]},
+            }
+        store.remove(watch_id, owner)
+        return {"removed": watch_id}
+
+    @mcp.tool(name="watch_report", annotations={"title": "Report Processes", "readOnlyHint": False})
+    def watch_report(
+        node: Annotated[str, Field(description="Node name: " + config.hosts_text())],
+        report: Annotated[dict, Field(description="Object of process name to true (up) or false (down); at most 128 entries")],
+        confirmed: Annotated[bool, Field(description="False returns a preview; True stores the report")] = False,
+    ) -> dict:
+        """Store a node's process report, replacing its previous one.
+
+        WHEN to use: when a node pushes its current process states so process watches can read them.
+        Caller: the pusher on that node, every cycle. Agents do not call this tool; they use watch_add.
+        WRITE GUARD: with confirmed=True the stored report for this node is replaced and process
+        watches read it. Without confirmed=True it returns a preview and changes nothing.
+        Sibling disambiguation: watch_add creates a watch that reads this report; this stores the report.
+        Returns: a preview envelope when unconfirmed. When confirmed, stored (the node, the process
+        count and the received time) and checks (the node's active process check list). The pusher
+        runs that list on its next cycle, so the answer's checks is what it reports next time.
+        """
+        if node not in config.HOSTS:
+            raise ValueError(node_error())
+        if not isinstance(report, dict):
+            raise ValueError("report must be a JSON object of process name to bool")
+        if len(report) > MAX_CHECKS:
+            raise ValueError("report must have at most %d processes" % MAX_CHECKS)
+        for name, up in report.items():
+            if not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", name):
+                raise ValueError("process name is invalid: %s" % name)
+            if type(up) is not bool:
+                raise ValueError("process value must be a bool: %s" % name)
+        if not confirmed:
+            return {
+                "confirmation_required": True,
+                "action": "store process report",
+                "consequence": "Replaces this node's stored report; process watches read it.",
+                "target": {"node": node, "processes": len(report)},
+            }
+        received = store.put_report(node, report)
+        return {"stored": {"node": node, "processes": len(report), "received": received},
+                "checks": store.node_checks(node)}
+
+    return mcp
+
+
+DECLARATION_PATH = "/whisper/declaration"
+DELIVER_PATH = "/whisper/deliver"
+DECLARATION = {"whisper": 1, "session": config.RELAY_SESSION, "deliver": DELIVER_PATH,
+               "accepts": ["message"]}
+_DELIVER_MAX_BYTES = 65536
+
+
+def _cut(value):
+    return str(value)[:64]
+
+
+def add_whisper_routes(mcp, relay_hash):
+    """Register the host agent's two routes. Each checks the Host header, then the relay bearer."""
+    from starlette.responses import JSONResponse
+
+    def refuse(request, status, reason):
+        log.warning("whisper route refused path=%s status=%s reason=%s", request.url.path,
+                    status, reason)
+        return JSONResponse({"error": reason}, status_code=status)
+
+    def check(request):
+        if request.headers.get("host") not in config.allowed_hosts():
+            return refuse(request, 421, "host")
+        values = request.headers.getlist("authorization")
+        presented = ""
+        if len(values) == 1 and values[0].startswith("Bearer "):
+            presented = values[0][len("Bearer "):]
+        digest = hashlib.sha256(presented.encode("utf-8")).hexdigest()
+        if len(values) != 1 or not hmac.compare_digest(digest, relay_hash):
+            return refuse(request, 401, "bearer")
+        return None
+
+    async def declaration(request):
+        refused = check(request)
+        if refused is not None:
+            return refused
+        return JSONResponse(DECLARATION)
+
+    async def deliver(request):
+        refused = check(request)
+        if refused is not None:
+            return refused
+        declared = request.headers.get("content-length")
+        if declared is not None and (not declared.isdigit()
+                                     or int(declared) > _DELIVER_MAX_BYTES):
+            return refuse(request, 413, "too large")
+        chunks, total = [], 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > _DELIVER_MAX_BYTES:
+                return refuse(request, 413, "too large")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        try:
+            document = json.loads(raw)
+        except ValueError:
+            document = None
+        if not (isinstance(document, dict)
+                and all(isinstance(document.get(key), str) for key in ("id", "type", "body"))):
+            return refuse(request, 400, "malformed")
+        log.info("whisper reply id=%s type=%s from=%s", _cut(document["id"]),
+                 _cut(document["type"]), _cut(document.get("from") or "none"))
+        return JSONResponse({"status": "accepted", "id": document["id"]})
+
+    mcp.custom_route(DECLARATION_PATH, methods=["GET"])(declaration)
+    mcp.custom_route(DELIVER_PATH, methods=["POST"])(deliver)
+
+
+def build_http_app(mcp, gate, relay_hash=None):
+    if config.agent_url() and relay_hash is None:
+        raise ValueError("relay hash required when WATCHWIRE_AGENT_URL is set")
+    gate.install(mcp)
+    log_tool_calls(mcp)
+    if config.agent_url():
+        add_whisper_routes(mcp, relay_hash)
+    return gate.middleware(mcp.streamable_http_app(), mcp.settings.streamable_http_path)
+
+
+def main():
+    import threading
+
+    import uvicorn
+
+    config.setup_logging()
+    config.load_secret_files()
+    config.take_secrets()
+    missing = config.missing_settings()
+    if missing:
+        log.error("settings unset, refusing to start: %s", ", ".join(missing))
+        raise SystemExit(1)
+    try:
+        value = admin_token()
+    except RuntimeError:
+        log.error("admin token unavailable, refusing to start")
+        raise SystemExit(1) from None
+    if len(value) < 32:
+        log.error("admin token too short, refusing to start")
+        raise SystemExit(1)
+    try:
+        agent = config.agent_url()
+    except ValueError:
+        log.error("agent url invalid, refusing to start")
+        raise SystemExit(1) from None
+    try:
+        config.mcp_urls()
+    except ValueError:
+        log.error("mcp urls invalid, refusing to start")
+        raise SystemExit(1) from None
+    try:
+        config.mcp_bearers()
+    except ValueError:
+        log.error("mcp bearers invalid, refusing to start")
+        raise SystemExit(1) from None
+    relay_hash = None
+    if agent:
+        bearer = config.relay_bearer()
+        if bearer is None:
+            log.error("relay bearer unavailable, refusing to start")
+            raise SystemExit(1)
+        if len(bearer) < 32:
+            log.error("relay bearer too short, refusing to start")
+            raise SystemExit(1)
+        if hmac.compare_digest(bearer.encode("utf-8"), value.encode("utf-8")):
+            log.error("relay bearer equals the admin token, refusing to start")
+            raise SystemExit(1)
+        relay_hash = hashlib.sha256(bearer.encode("utf-8")).hexdigest()
+    store = Store(config.db_path())
+    from watchwire_mcp import poller, wake
+
+    poller.patch_github()
+    poller.patch_process(store)
+    poller.start_runtime(admin_token)
+    mcp = build_server(store)
+    gate = AdminTokenGate(hashlib.sha256(value.encode("utf-8")).hexdigest())
+    app = build_http_app(mcp, gate, relay_hash)
+    stop = threading.Event()
+    thread = threading.Thread(target=poller.Poller(store, wake.send).run, args=(stop,),
+                              daemon=True)
+    thread.start()
+    log.info("watchwire-mcp starting port=%s", config.port())
+    try:
+        uvicorn.run(app, host=config.bind(), port=config.port(), log_level="info")
+    finally:
+        stop.set()
+        thread.join(timeout=30)
+
+
+if __name__ == "__main__":
+    main()

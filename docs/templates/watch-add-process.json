@@ -1,0 +1,18 @@
+{
+  "watch_id": "<watch-id>",
+  "source": "process",
+  "target": {
+    "node": "node-b",
+    "checks": [
+      {"name": "agent-a", "kind": "tmux_session", "session": "agent-a"},
+      {"name": "agent-a-monitor", "kind": "process", "match": "agent-a-monitor"},
+      {"name": "agent-a-heartbeat", "kind": "heartbeat_file", "path": "~/.agent-a/monitor.heartbeat.json", "max_age": 300},
+      {"name": "agent-a-errors", "kind": "log_match", "path": "~/.agent-a/monitor.log", "regex": "ERROR|FATAL"},
+      {"name": "agent-a-drop", "kind": "changed", "path": "~/.agent-a/drop/*.json"},
+      {"name": "agent-a-uptime", "kind": "probe", "probe": "uptime-over-15m"},
+      {"name": "slow-suite", "kind": "json_above", "path": "~/.claude/test-timings/my-suite/run-*.jsonl", "key": "seconds", "value": 60, "where": {"exitstatus": 0}}
+    ]
+  },
+  "owner": "<owner>",
+  "confirmed": false
+}

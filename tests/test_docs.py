@@ -1,0 +1,332 @@
+"""Evergreen checks that the documents in docs/ and README.md still match the code. No network."""
+
+import json
+import os
+import re
+
+import pytest
+
+from watchwire_mcp import server
+from watchwire_mcp.checks import KINDS, validate_checks
+from watchwire_mcp.store import Store
+
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATE = os.path.join(APP_DIR, "docs", "templates", "watch-add-process.json")
+OWNER = "watcher@node-a"
+
+# Error and log texts that docs/troubleshooting.md quotes. Each must appear in the document and in
+# some .py file under watchwire_mcp/ or pusher/.
+TROUBLESHOOTING_ERRORS = [
+    "this tool requires the mcp-admin-token bearer header",
+    "admin token unavailable",
+    "node must be ",
+    "is already defined differently",
+    "path must start with ~/ and have no .. segment",
+    "unknown check kind",
+    "target missing",
+    "target has unknown key(s)",
+    "report stale: no report within",
+    "push failed: ",
+    "bad check list from service",
+    "check items with no usable name",
+    "config error: ",
+    "owner host not served",
+    "check names across its watches",
+    "regex does not compile",
+    "regex is too complex",
+    "probe pattern is too complex",
+    "probe when value is too complex",
+    "is not available on this instance",
+    "instructions must not be empty; omit them for a watch without any",
+    "instructions must not hold control characters",
+]
+
+# Wake line formats that docs/operators-guide.md quotes from watchwire_mcp/adapters/process.py.
+WAKE_FORMATS = [
+    "Process %s down on %s",
+    "Process %s up again on %s",
+    "Node %s report stale: no report within %s s, pusher or node is down",
+    "Node %s reporting again",
+    "Check %s matched on %s",
+    "Check %s changed on %s",
+]
+
+
+# Wake line formats that docs/operators-guide.md quotes from watchwire_mcp/adapters/http_probe.py.
+HTTP_PROBE_FORMATS = [
+    "%s unreachable",
+    "%s reachable again",
+    "%s now %s (value %s)",
+    "%s no longer %s",
+]
+
+
+# Wake line formats that docs/operators-guide.md quotes from watchwire_mcp/adapters/azure.py.
+AZURE_FORMATS = [
+    "Azure check %s: now %s, value %s",
+    "Azure check %s: no longer %s, value %s",
+    "Azure check %s: changed, value %s",
+    "Azure check %s failing: %s",
+    "Azure check %s reading again",
+]
+
+# Refusal texts that docs/troubleshooting.md quotes from watchwire_mcp/adapters/azure.py.
+AZURE_ERRORS = [
+    "azure command must be read-only (list, show, get, graph query or rest --method get)",
+    "azure command may not read a credential",
+    "azure command may not carry a credential",
+    "azure expr uses something that is not allowed",
+    "azure command group not allowed",
+    "azure command flag not allowed",
+    "azure interval must be an integer",
+    "az is not installed",
+]
+
+
+def read(*parts):
+    with open(os.path.join(APP_DIR, *parts), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def code_text():
+    chunks = []
+    for root in ("watchwire_mcp", "pusher"):
+        for dirpath, _, names in os.walk(os.path.join(APP_DIR, root)):
+            for name in names:
+                if name.endswith(".py"):
+                    with open(os.path.join(dirpath, name), encoding="utf-8") as fh:
+                        chunks.append(fh.read())
+    return "\n".join(chunks)
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(str(tmp_path / "w.db"))
+
+
+@pytest.fixture
+def mcp(store):
+    return server.build_server(store)
+
+
+@pytest.mark.parametrize("doc", ["docs/glossary.md", "docs/operators-guide.md"])
+def test_every_check_kind_is_named(doc):
+    text = read(*doc.split("/"))
+    for kind in KINDS:
+        assert "`%s`" % kind in text, (doc, kind)
+
+
+def test_troubleshooting_quotes_real_error_texts():
+    troubleshooting = read("docs", "troubleshooting.md")
+    source = code_text()
+    for text in TROUBLESHOOTING_ERRORS:
+        assert text in troubleshooting, text
+        assert text in source, text
+
+
+def test_wake_formats_match_process_adapter():
+    guide = read("docs", "operators-guide.md")
+    adapter = read("watchwire_mcp", "adapters", "process.py")
+    for fmt in WAKE_FORMATS:
+        assert fmt in guide, fmt
+        assert fmt in adapter, fmt
+
+
+def test_http_probe_formats_match_adapter():
+    guide = read("docs", "operators-guide.md")
+    adapter = read("watchwire_mcp", "adapters", "http_probe.py")
+    for fmt in HTTP_PROBE_FORMATS:
+        assert fmt in guide, fmt
+        assert fmt in adapter, fmt
+
+
+def test_azure_formats_and_errors_match_adapter():
+    guide = read("docs", "operators-guide.md")
+    adapter = read("watchwire_mcp", "adapters", "azure.py")
+    for fmt in AZURE_FORMATS:
+        assert fmt in guide, fmt
+        assert fmt in adapter, fmt
+    troubleshooting = read("docs", "troubleshooting.md")
+    for text in AZURE_ERRORS:
+        assert text in troubleshooting, text
+        assert text in adapter, text
+    assert "azure rest url must be https://management.azure.com" in troubleshooting
+    assert 'REST_HOST = "management.azure.com"' in adapter
+    for word in ("SECRET_WORDS", "REFUSED_GROUPS", "REFUSED_FLAGS", "CREDENTIAL_FLAGS"):
+        for item in getattr(__import__("watchwire_mcp.adapters.azure", fromlist=[word]), word):
+            assert "`%s`" % item in guide, item
+
+
+MCP_FORMATS = [
+    "MCP call %s: now %s, value %s",
+    "MCP call %s: no longer %s, value %s",
+    "MCP call %s: changed, value %s",
+    "MCP call %s failing: %s",
+    "MCP call %s reading again",
+]
+
+MCP_ERRORS = [
+    "is not wired to watchwire yet",
+    "mcp server must be a server name, not an address",
+    "is not marked readOnlyHint true on",
+    "is not listed on",
+    "did not list its tools",
+    "mcp arguments may not carry a credential",
+    "mcp select must be keys and [*] or [n], joined by dots",
+    "mcp value is not a number; narrow it with select",
+]
+
+
+def test_mcp_formats_and_errors_match_adapter():
+    guide = read("docs", "operators-guide.md")
+    adapter = (read("watchwire_mcp", "adapters", "mcp.py") + read("watchwire_mcp", "server.py")
+               + read("watchwire_mcp", "availability.py"))
+    troubleshooting = read("docs", "troubleshooting.md")
+    for fmt in MCP_FORMATS:
+        assert fmt in guide, fmt
+        assert fmt in adapter, fmt
+    for text in MCP_ERRORS:
+        assert text in troubleshooting, text
+        assert text in adapter, text
+    for word in ("token", "password", "api_key"):
+        assert "`%s`" % word in guide and '"%s"' % word in adapter, word
+
+
+def test_mail_formats_and_errors_match_adapter():
+    guide, adapter = read("docs", "operators-guide.md"), read("watchwire_mcp", "adapters", "mail.py")
+    for fmt in ("Mail from %s at %s: %s",
+                "Mail search full: over %d messages since the last read, older ones may be missed"):
+        assert fmt in guide and fmt in adapter, fmt
+    troubleshooting = read("docs", "troubleshooting.md")
+    assert "mail query must be 1 to 200 printable characters on one line" in troubleshooting
+    assert "mail query may not hold a double quote" in troubleshooting
+
+
+EXPIRY_PINS = {
+    "docs/glossary.md": "Omitted means no expiry",
+    "docs/operators-guide.md": "No expiry by default",
+    "docs/sop-monitor-a-process.md": "never ends by itself",
+    "docs/troubleshooting.md": "was added with `days`",
+}
+
+
+@pytest.mark.parametrize("doc", sorted(EXPIRY_PINS))
+def test_expiry_wording_is_pinned(doc):
+    assert EXPIRY_PINS[doc] in read(*doc.split("/")), doc
+
+
+def test_no_document_states_a_seven_day_default():
+    for doc in ["README.md"] + ["docs/" + n for n in sorted(os.listdir(os.path.join(APP_DIR, "docs")))
+                                if n.endswith(".md")]:
+        assert not re.search(r"(?i)default 7|7 days|seven days", read(*doc.split("/"))), doc
+
+
+def test_source_counts_match_sources():
+    from watchwire_mcp.store import SOURCES
+    count = str(len(SOURCES))
+    assert "There are %s, listed by `watch_sources`" % count in read("docs", "glossary.md")
+    reference = read("docs", "reference.md")
+    assert "The %s watch sources" % count in reference
+    assert "%d modules, %s sources" % (len(SOURCES) - 1, count) in reference
+    assert "**%s sources.**" % count in read("README.md")
+    for source in SOURCES:
+        assert "\n- `%s`: " % source in reference, source
+    assert "across %s sources" % count in read("watchwire_mcp", "server.py")
+    assert "List the %s watch sources" % count in read("watchwire_mcp", "server.py")
+
+
+DOCS = ["README.md"] + ["docs/" + n for n in sorted(os.listdir(os.path.join(APP_DIR, "docs"))) if n.endswith(".md")]
+
+
+def anchors(text):
+    """The heading anchors GitHub makes for a document."""
+    heads = re.findall(r"(?m)^#+ (.+)$", re.sub(r"(?ms)^ *```.*?^ *```", "", text))
+    return {re.sub(r"[^\w\- ]", "", head.lower()).replace(" ", "-") for head in heads}
+
+
+@pytest.mark.parametrize("doc", DOCS)
+def test_every_link_leads_somewhere(doc):
+    base = os.path.dirname(os.path.join(APP_DIR, doc))
+    for link in re.findall(r"\]\(([^)\s]+)\)", read(*doc.split("/"))):
+        if link.startswith("http"):
+            continue
+        path, _, anchor = link.partition("#")
+        target = os.path.normpath(os.path.join(base, path)) if path else os.path.join(APP_DIR, doc)
+        assert os.path.exists(target), (doc, link)
+        if anchor:
+            with open(target, encoding="utf-8") as fh:
+                assert anchor in anchors(fh.read()), (doc, link)
+
+
+def test_template_is_valid_json_and_previews(mcp, store):
+    with open(TEMPLATE, encoding="utf-8") as fh:
+        args = json.load(fh)
+    assert args["confirmed"] is False
+    assert "days" not in args
+    validate_checks(args["target"]["checks"])
+    kinds = {check["kind"] for check in args["target"]["checks"]}
+    assert kinds == set(KINDS)
+    args["watch_id"] = "docs-test"
+    args["owner"] = OWNER
+    preview = mcp._tool_manager.get_tool("watch_add").fn(**args)
+    assert preview["confirmation_required"] is True
+    assert store.list(OWNER, "all") == []
+
+
+START_REFUSALS = [
+    "relay bearer unavailable, refusing to start",
+    "relay bearer too short, refusing to start",
+    "relay bearer equals the admin token, refusing to start",
+    "agent url invalid, refusing to start",
+]
+
+
+def test_host_agent_start_refusals_quoted_in_guide_and_code():
+    guide = read("docs", "operators-guide.md")
+    source = read("watchwire_mcp", "server.py")
+    for text in START_REFUSALS:
+        assert text in guide, text
+        assert text in source, text
+
+
+def test_the_settings_table_names_the_host_agent_settings():
+    reference = read("docs", "reference.md")
+    assert "| `WATCHWIRE_AGENT_URL` |" in reference
+    assert "| `WATCHWIRE_RELAY_BEARER` |" in reference
+
+
+def test_the_guide_shows_the_instructions_block_as_a_wake_writes_it():
+    from watchwire_mcp import wake
+    guide = read("docs", "operators-guide.md")
+    block = guide.split("## Watch instructions")[1].split("```\n")[1]
+    lines = block.splitlines()
+    told = "\n".join(line[2:] for line in lines if line.startswith("| "))
+    assert wake.wake_body([lines[-1]], {"review-chat": told}) == block.rstrip("\n")
+
+
+@pytest.mark.parametrize("doc", ["docs/reference.md", "docs/operators-guide.md", "docs/glossary.md", "docs/troubleshooting.md"])
+def test_the_instructions_cap_is_the_code_s(doc):
+    assert "at most %d" % server.INSTRUCTIONS_MAX in read(*doc.split("/")) or (
+        "1 to %d characters" % server.INSTRUCTIONS_MAX in read(*doc.split("/"))), doc
+
+
+def test_the_chat_section_matches_the_code():
+    from watchwire_mcp import digest, watch
+    guide, trouble = read("docs", "operators-guide.md"), read("docs", "troubleshooting.md")
+    assert digest.CUT % 212 in guide
+    assert "up to %d plain strings of at most %d characters" % (
+        watch.SKIP_OPENINGS_MAX, watch.SKIP_OPENING_CHARS_MAX) in guide
+    with pytest.raises(ValueError) as refused:
+        watch.check_target({"id": "c", "skip_openings": [""]})
+    assert str(refused.value) in trouble
+
+
+def test_the_guide_names_every_source_that_polls_slower_than_a_minute():
+    import importlib
+    from watchwire_mcp.store import SOURCES
+    step = read("docs", "operators-guide.md").split("2. Wait until the old watch has polled once more.")[1].split("\n")[0]
+    for source in SOURCES:
+        if source == "chat":
+            continue
+        gap = importlib.import_module("watchwire_mcp.adapters." + source).MIN_POLL
+        assert (("`%s`" % source) in step) is (gap > 60 or source in ("azure", "mcp")), (source, gap)

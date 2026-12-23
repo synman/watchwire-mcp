@@ -1,0 +1,170 @@
+# watchwire-mcp reference
+
+Every tool, source, check kind and setting, in one place. For how the parts fit, read [architecture.md](architecture.md). For day to day running, read [operators-guide.md](operators-guide.md).
+
+## Tools
+
+- `watch_sources` (read): lists the sources a watch can poll, and what each one that is not available here still needs.
+- `watch_list` (read): lists one owner's watches, with each watch's end time and saved instructions.
+- `watch_events` (read): lists recent watch events.
+- `watch_add` (write, requires `confirmed=True`): adds a watch. Optional `instructions`, at most 4000 characters, tell the woken agent how to handle what comes in. Optional `days` ends the watch; without it the watch never ends, except a `timer`, which ends after 30 days.
+- `watch_tick` (write, requires `confirmed=True`): answers a `timer` tick. Optional `next_in` moves the next tick, `reason` says why in at most 200 characters, and `quiet` marks a tick that changed nothing.
+- `watch_remove` (write, requires `confirmed=True`): removes a watch and its stored events.
+- `watch_report` (write, requires `confirmed=True`): stores a node's process report, replacing the node's previous one. `node` is one of `WATCHWIRE_HOSTS`; `report` is an object of process name to `true` (up) or `false` (down), at most 128 entries, each name matching `[A-Za-z0-9._:-]{1,64}`, each value a real boolean. A bad entry is refused and names the first bad process.
+
+The `process` watch source reads the stored report. Its target keys: `node` (one of `WATCHWIRE_HOSTS`), `checks` (a non-empty list of at most 128 check objects, required), and `stale_after` (seconds, optional, default 300). Each check has a `name` matching `[A-Za-z0-9._:-]{1,64}`, a `kind`, and that kind's fields, with unique names:
+
+- `tmux_session` (`session`): true when `tmux has-session -t <session>` exits 0
+- `process` (`match`): true when a process command line contains the substring `match`
+- `heartbeat_file` (`path`, `max_age`): true when the file was modified at most `max_age` seconds ago; `path` must start with `~/` and have no `..` segment
+- `log_match` (`path`, `regex`): true when the last 64 KiB of the file match `regex`; `path` must start with `~/` and have no `..` segment, and `regex` must compile and be at most 256 characters with no backreference and no repeat nested in a repeat (the pattern is never echoed on refusal); each owner regex search runs in a child process killed after 2 s, and a timed-out search reads as no match
+- `changed` (`path`): true while the files matched by the glob `path` are unchanged since the pusher's baseline; `path` may hold glob characters, at most 2 of its `/` parts may hold a glob character, and `**` is refused; it must start with `~/` and have no `..` segment
+- `probe` (`probe`): true when the command the pusher config's `probes` map names exits 0; `probe` must match `[A-Za-z0-9._:-]{1,64}`, and a name the map does not hold is false. A Linux host can name `pusher/probes/host_probes.py` in that map, with the subcommands `uptime-over`, `last-boot-clean`, `kernel-log-absent`, `file-match-count-at-most`, `no-failed-units`, `containers-healthy`, `containers-running-at-least`, `no-failed-user-units-matching`, `user-units-active`, `glob-count-at-least`, `http-status`, `ingress-status` and `process-not-stuck`
+
+- `json_above` (`path`, `key`, `value`, optional `where`): true when the number at `key` is above `value` in the newest usable file the glob `path` matches. A usable file's last line is a JSON object that holds a number at `key` and equals every pair in `where`, so a run still going is passed over; only the 20 newest files are read. `path` follows the `changed` rules, and may also be `~/.claude/test-timings/<suite>/run-*.jsonl`
+
+The watch carries its checks, so the service keeps no other list of them. Two process watches on one node may share a check name only with an equal definition; `watch_add` refuses a name defined differently. The watch wakes its owner when a `tmux_session`, `process`, `heartbeat_file` or `probe` check goes down or comes back up, when a `log_match` or `json_above` check goes from false to true, when a `changed` check goes from true to false, and when the node's report is missing or older than `stale_after`. A check name absent from a fresh report is pending and wakes nobody. A confirmed `watch_report` answers with `checks`, the node's active process check list, which is what the pusher runs.
+
+An instance lists and accepts only the sources it can serve: `process` and `timer` always, `http_probe` when `WATCHWIRE_PROBE_HOSTS` is set, `github` when `gh` has a token, `azure` when `az` is installed (on `PATH`, or the file `WATCHWIRE_AZ_BIN` names), `mcp` when `WATCHWIRE_MCP_SERVERS` names a server with an address, and the other 13 when the server they read through has an address and, at `watch_add`, their mount answers within 5 s.
+
+
+Every call needs the admin bearer. A tool call without it gets HTTP 403 with no `WWW-Authenticate` header (proof: `tests/test_server.py::test_socket_refuses_tokenless_and_serves_bearer`).
+
+## Sources
+
+The 19 watch sources and their target keys (`watch_sources` returns the same list):
+
+- `aem_pipeline`: `program`, `pipeline`
+- `akamai_activation`: `property`, `network`
+- `azure`: `check` (a name), `az` (1 to 5 `az` argument lists, without the leading `az`), `predicate` (`{"kind": ...}` with `appears`, `disappears` or `changes`, `above` / `below` with a number `value`, or `expr` with a `when` expression over the answers, such as `a * 100 / b > 80`), and optional `interval` (seconds between runs, 300 to 86400, default 3600). Only read-only commands are accepted: a last word of `list`, `show` or `get` (or one starting `list-`, `show-`, `get-`), `graph query`, or `rest --method get` to `https://management.azure.com`. A command that could return a credential is refused. See [Azure watches](operators-guide.md#azure-watches).
+- `chat`: `id`, and optional `match`, `text_chars`, `max_messages`, `include_system`, `flags`, `operator_ids`, `poll_seconds`, `agent_posts`, `skip_openings`. `watch_add` refuses a value the poller cannot run: `text_chars` must be an integer 1 to 4000, `max_messages` 1 to 200, `poll_seconds` 15 to 86400, and `include_system` and `agent_posts` true or false, and `skip_openings` a list of up to 20 non-blank strings of at most 64 characters. See [Chat watches](operators-guide.md#chat-watches). `match` and each flag's `sender` and `text` must compile and pass the same complexity check as `http_probe`. Each chat regex search runs in a child process killed after 2 s, and a timed-out search reads as no match (`watch.py` `check_target`, `_search`)
+- `crashlytics`: `project`, `app`
+- `github`: `repo`, then either `pr` (a pull request, the default), or `kind: "release"` (wakes on a new stable release), or `kind: "issue"` with `issue` (wakes on each new comment; closes when the issue closes)
+- `http_probe`: `url`, `when`, and one of `json_path` or `pattern`; optional `auth` (`"basic"` only). It GETs the url each poll, reads one value from the answer, and tests `when` (`op` one of `eq`, `ne`, `lt`, `gt`, `matches`; `value`). It wakes only when the predicate turns true or false, or when the url becomes unreachable or reachable again. A changed value that leaves the predicate as it was does not wake. Its host must be listed in `WATCHWIRE_PROBE_HOSTS`; a `pattern` or `matches` value is refused over 256 characters, with a backreference, or with a repeat nested in a repeat; each owner regex search runs in a child process killed after 2 s, and a timed-out search reads as no match
+- `jira`: `key`
+- `kb`: `topic` (a knowledge topic key, which need not exist yet). It wakes each time the topic's text is written, edited or removed, whoever did it, your own edits included. The wake names the topic and its first line. See [Knowledge topic watches](operators-guide.md#knowledge-topic-watches).
+- `mail`: `query` (a mailbox search, as Outlook search takes it, such as `subject:nightly report`), and optional `subject` (plain text the subject must hold, any case). It wakes on each new message the search finds in any folder of the mailbox `az-teams-mcp` is signed in to. The wake names the sender, the subject and the time, never the body. See [Mail watches](operators-guide.md#mail-watches).
+- `mcp`: `server` (a mount named in `WATCHWIRE_MCP_SERVERS`, such as `metrics-mcp`), `tool`, `predicate` (the same kinds as `azure`; an `expr` has one name, `a`, for the picked answer), and optional `arguments` (a JSON object, at most 4000 characters, with no key that names a credential), `select` (a path such as `rows[*].status_set[*]`), `starts_with` (keep only picked values whose text starts with one of these) and `interval` (300 to 86400 seconds, default 3600). Before every call the server's own tool list must mark the tool `readOnlyHint` true, so a watch never runs a tool that writes. See [MCP tool watches](operators-guide.md#mcp-tool-watches).
+- `presence`: `chat_id`, `guest`. It wakes the owner when the guest is not in the meeting chat and again when it is back. It polls every 300 s and reads once more after 30 s before it reports a loss, so a guest out for under 30 s is never reported. A watch added while the guest is out arms silently.
+- `process`: `node`, `checks`, and optional `stale_after`
+- `servicenow`: `table` (a table name) and `sys_id` (32 lower-case hex characters, so no encoded query reaches `table_query`); optional `fields`, a list of up to 10 field names. With `fields`, the watch wakes only when one of them changes
+- `smoke_pack`: `pack`
+- `snow_approvals`: optional `type`
+- `stash`: `project`, `repo`, `pr`. It wakes on a new activity row, a reply inside a comment thread, a reviewer added, a review status change and a state change (proof: `tests/test_adapter_stash.py`). A reply under a comment older than the newest 50 activity rows is not seen.
+- `timer`: one or more of `every` (a repeat), `after` (one delay) and `at` (a clock time with its offset, such as `2026-01-31T09:00-05:00`), and optional `reset_by` (1 to 10 ids of your other watches) and `hold_unanswered` (true or false, needs `every`). `after` and `at` do not go together. A length is a whole number and `s`, `m`, `h` or `d`, at most 366 days. Under a minute becomes 60 s and the answer says so. See [Timers](operators-guide.md#timers).
+- `venafi_certificate`: `query`, `id`, and optional `warn_days`
+
+### What each source needs on the service host
+
+A source reads through an MCP server, through a command line tool, or by itself. An MCP server is found by the name below, at `WATCHWIRE_MCP_BASE` or at its own address in `WATCHWIRE_MCP_URLS`. You need only the ones you want to watch (proof: each adapter's `MOUNT` in `watchwire_mcp/adapters/`, and `MOUNT_OVERRIDES` in `watchwire_mcp/availability.py`).
+
+| Source | Reads through |
+|---|---|
+| `process` | the pusher's reports, nothing else |
+| `timer` | the service clock, nothing else |
+| `http_probe` | its own HTTP client, once `WATCHWIRE_PROBE_HOSTS` is set |
+| `github` | the `gh` command, signed in |
+| `azure` | the `az` command, signed in |
+| `mcp` | any server named in `WATCHWIRE_MCP_SERVERS` |
+| `chat`, `mail` | `az-teams-mcp` |
+| `presence` | `az-meetings-mcp` |
+| `jira`, `stash` | `atlassian-mcp` |
+| `servicenow`, `snow_approvals` | `snow-mcp` |
+| `kb` | `kb-mcp` |
+| `aem_pipeline` | `aem-cloud-mcp` |
+| `akamai_activation` | `akamai-mcp` |
+| `crashlytics` | `firebase-mcp` |
+| `smoke_pack` | `smoke-mcp` |
+| `venafi_certificate` | `venafi-mcp` |
+
+These servers are not part of this repository. Each adapter calls named tools and reads named fields, so a different server for the same product fits only if it answers the same way. For any other server, use the `mcp` source: it takes the tool name and the field to read from the watch itself.
+
+## Pusher
+
+Config keys (`pusher/pusher.example.json` is the template; keys starting with `_` are ignored; a `checks` key is refused):
+
+- `node`: the node name, a string
+- `url`: the service URL
+- `interval`: seconds between cycles (default 60). Until the first push of a run lands, the pusher retries every 10 seconds instead
+- `check_cache`: optional path. Each successful push saves the service's check list there, and a restart runs that list from its first cycle instead of pushing an empty report
+- `bad_checks`: failed checks in a row before a name is reported false (default 2); a `log_match` or `json_above` is reported as read, never debounced
+
+The check list comes from the service. Each push answers with `checks` in the `watch_report` answer: the union of this node's active `process` watches, sorted by name. The pusher runs that list on the next cycle, so a new check runs up to two intervals after the `watch_add`: one push to learn the name, one cycle to run it. A name that the pusher cannot run is reported false at once. The service holds the list; there is no list to keep in the pusher config.
+
+Check kinds, as the service defines them (`watchwire_mcp/checks.py`); a name matches `[A-Za-z0-9._:-]{1,64}`:
+
+- `tmux_session` (`session`): true when `tmux has-session -t <session>` exits 0
+- `process` (`match`): true when a process command line contains the substring `match`, excluding the pusher itself
+- `heartbeat_file` (`path`, `max_age`): true when the file exists and was modified at most `max_age` seconds ago; `~` is expanded
+- `log_match` (`path`, `regex`): true when the last 64 KiB of the file match `regex`; a missing file or a regex that fails at run time is false
+- `changed` (`path`): true while the glob `path` matches the baseline taken on the check's first run, or on the first run after a path change or a pusher restart; `~` is expanded; at most 2 of its `/` parts may hold a glob character, and `**` is refused
+- `probe` (`probe`): true when the command the pusher config's `probes` map names exits 0 within 10 s; a name missing from the map is false
+- `json_above` (`path`, `key`, `value`, optional `where`): true when the newest usable file's last JSON line holds a number at `key` above `value`; no usable file is false
+
+The pusher sends the bearer from `WATCHWIRE_ADMIN_TOKEN` in its environment when that is set and non-blank, and otherwise from the vault entry named by the vault `default_entry` setting (read in process by `mcpcall.py`). That entry must hold the `mcp-admin-token` value, or the service refuses every push. Set it to the name of the entry that holds the token.
+
+A `launchd` agent starts with a minimal `PATH`, so the plist sets one that holds `tmux`; without it every `tmux_session` check reads false.
+
+Dry run, which prints `name true` or `name false` per check from a checks file in the shape the service returns, and makes no network call:
+
+```bash
+python3 pusher/watch_push.py --config pusher/pusher.example.json --once --dry-run --checks pusher/checks.example.json
+```
+
+## Settings
+
+Every setting is an environment variable. "Fed by the deploy" means you supply the value yourself, in the environment or as a file `/run/secrets/<setting>`; `deploy/deploy.sh` never handles a secret.
+
+| Key | Purpose | Default |
+|-----|---------|---------|
+| `WATCHWIRE_DB` | SQLite database path | `~/.watchwire-mcp/watchwire.db` |
+| `WATCHWIRE_PORT` | HTTP listen port | `8791` |
+| `WATCHWIRE_PUBLIC_HOST` | Hostname the ingress serves the service at (no scheme, port or path). Feeds the allowed Host headers and `NO_PROXY`; the deploy unit sets it from `WATCHWIRE_DEPLOY_PUBLIC_HOST` | unset |
+| `WATCHWIRE_ALLOWED_HOSTS` | Comma-separated allowed Host headers | `WATCHWIRE_PUBLIC_HOST` if set, `127.0.0.1:<port>`, `localhost:<port>` |
+| `WATCHWIRE_MCP_BASE` | Base URL of the MCP mounts the service calls (`<base>/<mount>`) | `https://` plus `WATCHWIRE_PUBLIC_HOST` |
+| `WATCHWIRE_MCP_URL` | URL used by `Client()` when no url is passed, such as `python3 -m watchwire_mcp.mcpcall` | unset (`Client()` raises until set) |
+| `WATCHWIRE_EXAMPLE` | Path of a JSON file whose chat options win over the stored ones, read by `watchwire_mcp/watch.py` `options` | unset |
+| `WATCHWIRE_DEPLOY_PUBLIC_HOST` | Deploy only: the hostname the unit gets as `WATCHWIRE_PUBLIC_HOST`. Required | none |
+| `WATCHWIRE_DEPLOY_MCP_SERVERS` | Deploy only: the comma list the unit gets as `WATCHWIRE_MCP_SERVERS` | empty |
+| `WATCHWIRE_DEPLOY_PROBE_HOSTS` | Deploy only: the comma list the unit gets as `WATCHWIRE_PROBE_HOSTS` | empty |
+| `WATCHWIRE_DEPLOY_MCP_URLS` | Deploy only: the `name=url` list the unit gets as `WATCHWIRE_MCP_URLS` | empty |
+| `WATCHWIRE_DEPLOY_HOSTS`, `WATCHWIRE_DEPLOY_SENDER`, `WATCHWIRE_DEPLOY_OWNER` | Deploy only: what the unit gets as `WATCHWIRE_HOSTS`, `WATCHWIRE_SENDER` and `WATCHWIRE_OWNER`. Required | none |
+| `WATCHWIRE_WHISPER_SERVICES` | The isaac `node_whisper` services directory, used only when `WATCHWIRE_AGENT_URL` is unset | `<WATCHWIRE_ISAAC_ROOT>/routing/node-whisper-mcp/services` |
+| `WATCHWIRE_HOSTS` | Comma-separated node names the service serves (owners, process nodes, `watch_report`). Empty items are dropped; the service refuses to start without one | none: required |
+| `WATCHWIRE_SENDER` | Sender address on each wake whisper | none: required |
+| `WATCHWIRE_ISAAC_ROOT` | isaac checkout the service reads its vault and whisper libraries from. Not needed when `WATCHWIRE_ADMIN_TOKEN` and `WATCHWIRE_AGENT_URL` are set | `~/ai/claude-isaac` |
+| `WATCHWIRE_BIND` | Address uvicorn listens on | `127.0.0.1` |
+| `WATCHWIRE_ADMIN_TOKEN` | Admin bearer token used instead of the vault entry `mcp-admin-token`. Use it for a container, or on a host with no vault. The pusher reads it too, before the vault. Read once at start, then removed from the environment, so no subprocess inherits it. At start the service reads `WATCHWIRE_ADMIN_TOKEN`, `WATCHWIRE_RELAY_BEARER`, `WATCHWIRE_PROBE_BASIC_AUTH` and `GH_TOKEN` from files of those names under `/run/secrets` when the environment does not set them | unset (read from the vault) |
+| `WATCHWIRE_LOG_LEVEL` | Logging level (stderr) | `INFO` |
+| `WATCHWIRE_AGENT_URL` | Host agent base url (the service that hands a wake to a session). Set it to deliver wakes with your own agent and no isaac checkout. Unset uses the isaac `node_whisper` library and adds no routes. Accepts https, or http to a loopback host, with no path | unset |
+| `WATCHWIRE_RELAY_BEARER` | Bearer the service sends to the agent at `WATCHWIRE_AGENT_URL`, as `watchwire-relay`. At least 32 characters, never the admin token. Fed by the deploy; never logged. Read once at start, then removed from the environment, so no subprocess inherits it | unset |
+| `WATCHWIRE_AZ_BIN` | Path of the `az` binary an `azure` watch runs; unset uses `az` on `PATH` | unset |
+| `WATCHWIRE_MCP_URLS` | `name=url` pairs, comma-separated, for MCP servers at their own address; `https`, or `http` to a loopback host. It gives an address only: an `mcp` watch still needs the name in `WATCHWIRE_MCP_SERVERS` | unset |
+| `WATCHWIRE_MCP_BEARERS` | Secret. `name=bearer` pairs, comma-separated, for MCP servers that do not take the admin bearer; every other server gets the admin bearer. Fed by the deploy, as an environment value or the file `/run/secrets/WATCHWIRE_MCP_BEARERS`; never logged. A file `/run/secrets/WATCHWIRE_MCP_BEARER.<server>` holding only that server's bearer does the same for one server; naming a server both ways stops the start. Read once at start, then removed from the environment | unset |
+| `WATCHWIRE_OWNER` | The session a refusal tells agents to ask when a source or server is not wired | "this service's owner" |
+| `WATCHWIRE_MCP_SERVERS` | Comma-separated MCP mount names an `mcp` watch may call, each at its `WATCHWIRE_MCP_URLS` address or the MCP base; unset allows none | unset |
+| `WATCHWIRE_AGENT_TAGS` | Comma-separated agent chat tags with no hyphen, such as `robot` for posts that open with `[robot]`. A chat watch skips them like hyphenated tags. The deploy sets it from `WATCHWIRE_DEPLOY_AGENT_TAGS` | unset |
+| `WATCHWIRE_PROBE_HOSTS` | Comma-separated hosts a probe may reach; unset allows none | unset |
+| `WATCHWIRE_PROBE_AUTH_HOST` | The one host that may get `WATCHWIRE_PROBE_BASIC_AUTH`, by name, over https on port 443. Not a secret | unset (basic auth refused) |
+| `WATCHWIRE_PROBE_BASIC_AUTH` | The `user:password` a probe with `auth: "basic"` sends, only to an allowed host; fed by the deploy; never logged. Read once at start, then removed from the environment, so no subprocess inherits it | unset |
+
+## Files
+
+- `watchwire_mcp/server.py`: MCP server, the seven tools and the admin-token gate
+- `watchwire_mcp/store.py`: SQLite store for watches, events and node process reports
+- `watchwire_mcp/poller.py`: polling loop and the readers it installs for `github` and `process`
+- `watchwire_mcp/engine.py`: the watch engine, which keeps one cursor per watch
+- `watchwire_mcp/watch.py`: the watch call helpers and the chat poll
+- `watchwire_mcp/mcpcall.py`: minimal streamable-HTTP client for other MCP servers
+- `watchwire_mcp/digest.py`: the wake digest text
+- `watchwire_mcp/wake.py`: owner wake-up, with each watch's instructions
+- `watchwire_mcp/config.py`: environment-driven configuration and logging setup
+- `watchwire_mcp/adapters/`: one module per watch source except `chat`, which lives in `watch.py`: 18 modules, 19 sources
+- `pusher/`: the process pusher, its example config, a macOS launchd example and a Linux systemd example
+- `outside/`: the outside check, with its example config and launchd example
+- `examples/wake_receiver.py`: a small delivery agent that prints each wake
+- `deploy/`: a deploy script with its systemd unit, and an example compose file
+- `evaluations/`: ten read-only questions with checked answers, and `serve.py`, which serves the tools over stdio on fixed data
+- `tests/`: the suite. `tests/test_docs.py` checks that the documents still match the code
+
+Update this when: a tool, a source, a check kind or a setting is added, removed or renamed.

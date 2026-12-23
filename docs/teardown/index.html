@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>watchwire: follow an event</title>
+<style>
+:root{--bg:#f5f6f4;--card:#fff;--ink:#17201f;--soft:#51605d;--line:#c9d2cf;--hub:#a35a00;--hubbg:#fdf3e5;--svc:#0b7a6b;--svcbg:#e6f4f1;--host:#2f5d8a;--hostbg:#eaf1f8;--agent:#6b3fa0;--agentbg:#f3edfa;--hot:#0b7a6b;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#12181a;--card:#1c2528;--ink:#edf3f1;--soft:#a6b5b1;--line:#3d4b4d;--hub:#e9a24c;--hubbg:#2a2115;--svc:#4fcfba;--svcbg:#14302c;--host:#84b4e3;--hostbg:#16242f;--agent:#bd98ec;--agentbg:#241b30;--hot:#4fcfba;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1480px;margin:0 auto;padding:16px 20px;min-height:100vh}
+.top{display:flex;gap:6px 20px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.top h1{font-size:20px;margin:0 14px 0 0}.top span{color:var(--soft);font-size:15px}
+button{font:inherit;font-size:15px;padding:7px 13px;border:1.5px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--hot)}button:focus-visible,.box:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+button[aria-pressed=true]{background:var(--hot);border-color:var(--hot);color:var(--bg)}button:disabled{opacity:.4;cursor:default}
+.group{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.group span{font-weight:600}.top button{font-size:14px;padding:4px 10px}
+.mark{cursor:pointer}.mark circle{fill:var(--bg);stroke:var(--hot);stroke-width:1.6}.mark path{fill:var(--hot)}.mark:hover circle{fill:var(--hot)}.mark:hover path{fill:var(--bg)}.mark:focus-visible{outline:3px solid var(--hot)}
+.map{overflow-x:auto}svg{display:block;width:100%;min-width:1000px;height:auto}
+text{fill:var(--ink)}.s{fill:var(--soft)}
+.zone{stroke-width:1.8}.box{cursor:pointer}
+.box rect.b{fill:var(--card);stroke-width:1.4;transition:stroke-width .2s}
+.box:hover rect.b{stroke-width:2.6}
+.run .box:not(.seen):not(.now){opacity:.42}.run .wire:not(.seen){opacity:.3}
+.box.now rect.b{stroke:var(--hot);stroke-width:4}.box.now.bad rect.b,.box.sick rect.b{stroke:var(--bad);stroke-width:4}
+.box.pick rect.b{stroke-width:3.4;stroke-dasharray:7 4}
+.wire{fill:none;stroke:var(--line);stroke-width:2}.wire.seen{stroke:var(--hot);stroke-width:3.4}.wire.bad{stroke:var(--bad)}
+.off rect{fill:var(--bad)}.off text{fill:var(--bg)}.zone.dark+text tspan{visibility:hidden}.zone.dark{stroke:var(--bad);stroke-width:3;stroke-dasharray:9 6}.box.dead{opacity:.3!important}.box.dead.now{opacity:1!important}.wire.cut{stroke:var(--bad);stroke-width:3.4;stroke-dasharray:4 8;opacity:1!important}
+.badge circle{fill:var(--hot)}.badge text{fill:var(--bg);font-weight:700;font-size:13px;text-anchor:middle}
+#dot{fill:var(--hot);stroke:var(--bg);stroke-width:3}#dot.bad{fill:var(--bad)}
+.panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:22px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:8px;min-height:176px}
+.panel h2{font-size:20px;margin:0 0 4px}.panel p{margin:0;max-width:40em;min-height:3em}.meta{color:var(--soft);font-size:14px}
+.nav{display:flex;gap:8px;margin-top:12px;align-items:center}
+pre{margin:4px 0 0;font:14px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border-radius:8px;padding:10px 12px}
+@media(max-width:760px){.panel{grid-template-columns:1fr}}
+</style></head><body><main>
+<div class="top" id="top"><h1>watchwire</h1></div>
+<div class="map"><svg id="svg" viewBox="0 0 1440 648" role="group" aria-label="Map of a made-up watchwire deployment"></svg></div>
+<section class="panel"><div aria-live="polite"><div class="meta" id="meta"></div><h2 id="title"></h2><p id="text"></p>
+<div class="nav"><button id="back">Back</button><button id="play">Pause</button><button id="next">Next</button><button id="clear">Whole map</button></div></div>
+<div><div class="meta" id="dhead"></div><pre id="data"></pre></div></section>
+</main><script>
+// Every host, person and record here is made up. Timings and message shapes are the service's own.
+const ZONES=[['watch-1','one service, no agents',300,14,580,452,'host'],['laptop-1','agents run here',970,14,450,216,'agent'],['agents-1','agents run here',970,250,450,216,'agent'],
+ ['db-1','database',300,492,270,142,'host'],['batch-1','nightly jobs',590,492,270,142,'host'],['nas-1','file server',880,492,270,142,'host'],['edge-1','guards watch-1',1170,492,250,142,'host']];
+// id: [title, line under it, x, y, w, h, colour, slots]
+const B={chat:['Chat and mail','new posts and messages',14,46,214,72,'hub'],work:['Tickets and approvals','status, comments',14,130,214,72,'hub'],code:['Pull requests, releases','reviews, checks, merges',14,214,214,72,'hub'],
+ cloud:['Cloud and metrics','values and limits',14,298,214,72,'hub'],web:['Web and certificates','pages, expiry dates',14,382,214,72,'hub'],kb:['Knowledge store','topics written or edited',14,466,214,72,'hub'],
+ cw:['Chat workers','4 reads at once',318,74,170,112,'svc',4],rw:['Record workers','4 reads at once',318,206,170,112,'svc',4],
+ loop:['Poll loop','who is due? every 15 s',512,74,166,112,'svc'],cmp:['Compare','new copy against old',512,206,166,112,'svc'],
+ api:['Front door','calls come in here',702,74,162,112,'svc'],wake:['Wake sender','one message an agent',702,206,162,112,'svc'],
+ store:['Store','one file, so a restart carries on from here',318,340,546,106,'svc'],
+ rev:['reviewer','agent session',988,72,200,62,'agent'],bld:['builder','agent session',1202,72,200,62,'agent'],d1:['Delivery agent','hands messages over',988,150,200,62,'svc'],pl:['Pusher','are sessions alive?',1202,150,200,62,'svc'],
+ tri:['triage','agent session',988,308,200,62,'agent'],rel:['release','agent session',1202,308,200,62,'agent'],d2:['Delivery agent','hands messages over',988,386,200,62,'svc'],pa:['Pusher','are sessions alive?',1202,386,200,62,'svc'],
+ pdb:['Pusher','is the database up?',314,556,242,62,'svc'],job:['Backup job','',604,556,112,62,'host'],pb:['Pusher','runs checks',730,556,116,62,'svc'],pn:['Pusher','is the backup log fresh?',894,556,242,62,'svc'],out:['Outside check','does watch-1 answer?',1184,556,222,62,'svc']};
+// wires: from, to, path. A packet can run one backwards.
+const P=(id,s,f=.5)=>{const[, ,x,y,w,h]=B[id];return s==='l'?[x,y+h*f]:s==='r'?[x+w,y+h*f]:s==='t'?[x+w*f,y]:[x+w*f,y+h]};
+const curve=(a,b,s)=>{const[x,y]=a,[X,Y]=b,m=(x+X)/2,n=(y+Y)/2;return s==='h'?`M${x} ${y}C${m} ${y} ${m} ${Y} ${X} ${Y}`:`M${x} ${y}C${x} ${n} ${X} ${n} ${X} ${Y}`};
+const W={};const wire=(a,b,d)=>W[a+'>'+b]=d;
+wire('chat','cw',curve(P('chat','r'),P('cw','l'),'h'));
+['work','code','cloud','web','kb'].forEach((h,i)=>wire(h,'rw',curve(P(h,'r'),P('rw','l',.2+.15*i),'h')));
+wire('loop','cw',curve(P('loop','l'),P('cw','r'),'h'));wire('loop','rw',curve(P('loop','l',.85),P('rw','r',.25),'h'));
+wire('cw','cmp',curve(P('cw','r',.85),P('cmp','l',.25),'h'));wire('rw','cmp',curve(P('rw','r',.6),P('cmp','l',.6),'h'));
+wire('loop','cmp',curve(P('loop','b'),P('cmp','t'),'v'));wire('cmp','wake',curve(P('cmp','r'),P('wake','l'),'h'));
+wire('cmp','store',curve(P('cmp','b'),P('store','t',.507),'v'));wire('wake','store',curve(P('wake','b'),P('store','t',.852),'v'));
+wire('api','store',`M864 150C884 150 884 360 864 360`);wire('store','loop',`M500 340C500 300 500 230 500 200C500 180 512 176 530 186`);
+wire('wake','d1',curve(P('wake','r',.35),P('d1','l'),'h'));wire('wake','d2',curve(P('wake','r',.65),P('d2','l'),'h'));
+wire('d1','rev',curve(P('d1','t',.35),P('rev','b',.35),'v'));wire('d1','bld',curve(P('d1','t',.92),P('bld','b',.12),'v'));
+wire('d2','tri',curve(P('d2','t',.35),P('tri','b',.35),'v'));wire('d2','rel',curve(P('d2','t',.92),P('rel','b',.12),'v'));
+wire('rev','api',curve(P('rev','l'),P('api','r',.3),'h'));
+wire('job','pb',curve(P('job','r'),P('pb','l'),'h'));
+wire('pb','api',`M788 556C788 470 916 500 916 420L916 200C916 150 900 118 864 118`);wire('pn','api',`M1015 556C1015 470 926 500 926 420L926 200C926 140 900 106 864 106`);wire('pdb','api',`M435 556C435 470 906 505 906 420L906 200C906 160 900 130 864 130`);
+wire('bld','pl',curve(P('bld','b',.7),P('pl','t',.7),'v'));wire('rel','pa',curve(P('rel','b',.7),P('pa','t',.7),'v'));
+wire('pl','api','M1302 212C1302 222 1290 222 1270 222L1000 222C930 222 955 136 864 136');wire('pa','api','M1302 448C1302 458 1290 458 1270 458L1000 458C925 458 946 400 946 330L946 210C946 160 910 142 864 142');
+wire('cloud','loop','M228 334C270 334 262 196 310 196L480 196C500 196 500 180 512 178');
+wire('out','api','M1184 600C1160 600 1160 570 1160 530C1160 482 1140 479 1110 479L980 479C945 479 936 460 936 430L936 190C936 130 905 112 864 112');wire('out','d2','M1184 576C1150 576 1168 490 1108 448');
+const chatLine='NEW review-chat id=1797 ts=2026-12-22T14:03:10Z type=Text from=Dana Example :: Can you look at the login fix?';
+const HEAD='Watchwire wake (relay, read-only). Handle each NEW line, then reply to close.\n';
+// A story step: [box, heading, sentence, data heading, data, clock, flags]
+// The last leg of every wake: the message, the host that takes it, the agent that reads it.
+const tail=(line,host,agent,title,text,dh,d)=>[['wake','The line goes into one message','','The message',HEAD+line,''],[host==='laptop-1'?'d1':'d2',host+' takes the message','','Its answer','accepted',''],[agent,title,text,dh||'What it reads',d||line,'']];
+const S={
+'Someone posts':{owner:'rev',steps:[
+ ['chat','Dana posts in a chat','reviewer is waiting for this but is not running. Nothing is sent to watchwire. It has to look.','The new post','Dana Example, 14:03:10\nCan you look at the login fix?','0 s'],
+ ['cw','A chat worker reads the chat','The loop saw this watch was due, a minute after its last look. A free worker asks for posts since then.','What the watch says','source      chat\nowner       reviewer@laptop-1\nlast seen   14:01:52','75 s at most',{also:['loop']}],
+ ['cmp','One post is newer than the last one seen','Each new post becomes one line. No new post would end the trip here, and nobody would hear a thing.','The line it makes',chatLine,'75 s at most'],
+ ['wake','The line goes into one message','If three of this agent\'s watches had fired, it would still get one message with three lines.','The message',HEAD+chatLine,'plus a moment'],
+ ['d1','laptop-1 takes the message','The delivery agent on that host accepts it. That answer is what watchwire was waiting for.','Its answer','accepted',''],
+ ['rev','reviewer wakes and gets to work','It has the text, who wrote it and which watch it came from. It never had to poll.','What reviewer reads',HEAD+chatLine,'']],
+ end:['store','Now the watch moves on','The new place is saved only after the message was accepted. So a post cannot get lost on the way.','What is saved','last seen   14:03:10\nevent       kept, newest 200 per watch',['wake']]},
+'A merge':{steps:[
+ ['code','Pull request 42 is merged','builder opened it and went to sleep until this moment.','On the code host','state    closed\nmerged   true','0 s'],
+ ['rw','A record worker reads it','Everything but chat uses these four workers. A busy chat morning cannot hold up a merge.','What it brings back','state    closed\nmerged   true\nchecks   tests: success','75 s at most',{also:['loop']}],
+ ['cmp','Two fields differ from the last copy','The merge makes one line. A merge is also an ending, so this watch will close itself.','Last copy, then new copy','state    open   > closed\nmerged   false  > true\nchecks   tests: success, same','75 s at most'],
+ ['wake','builder\'s own note goes with it','builder saved a note when it added the watch. It comes back now, when it is needed.','The message',HEAD+'INSTRUCTIONS for pr-42, saved on the watch ...\n| When it merges, start on the next ticket.\nCLOSED pr-42 src=github :: PR #42 merged; watch ended',''],
+ ['d1','laptop-1 takes the message','The address on the watch was builder@laptop-1. That picks the host.','Its answer','accepted',''],
+ ['bld','builder starts on the next ticket','','What builder does','Reads its own note and carries on.','']],
+ end:['store','The watch is closed','It will not be looked at again. Watches with no ending stay open.','What is saved','pr-42   closed',['wake']]},
+'batch-1: a job dies':{steps:[
+ ['job','The backup job stops on batch-1','Nothing outside this machine can see it.','On batch-1','backup   not running','0 s'],
+ ['pb','The pusher there checks twice','It runs its checks each minute. One miss could be a blip, so it takes two in a row to call it down.','Two rounds','round 1   backup: no\nround 2   backup: no, so it is down','120 s at most'],
+ ['api','It reports in','The pusher calls out to watchwire, so batch-1 opens no port. The answer carries the list of checks to run next.','watch_report','node     batch-1\nbackup   false','120 s at most'],
+ ['store','The report is kept','Only the last report from each host is held.','Last report per host','batch-1   just now   backup: false\nnas-1     40 s ago   all true'],
+ ['loop','The loop finds the watch due','For this kind of watch it reads the stored report. No worker is needed.','Who is due','nightly-jobs   yes\nreview-chat    in 30 s','195 s at most'],
+ ['cmp','backup was up, now it is down','','The line it makes','NEW nightly-jobs src=process :: Process backup down on batch-1','195 s at most'],
+ ['wake','The message is for triage','triage owns this watch, and it lives on another machine.','The message',HEAD+'NEW nightly-jobs src=process :: Process backup down on batch-1',''],
+ ['d2','agents-1 takes the message','','Its answer','accepted',''],
+ ['tri','triage looks into it','When backup runs again, triage gets one more line saying so.','What comes later','NEW nightly-jobs src=process :: Process backup up again on batch-1','']]},
+'A new watch':{steps:[
+ ['rev','reviewer wants to know about replies','So it asks once, then ends its turn.','watch_add','source   chat\ntarget   the review chat\nowner    reviewer@laptop-1',''],
+ ['api','The front door checks the request','No token, no answer. A first call shows what would be saved. A second, confirmed one saves it.','Checks','token     ok\nowner     a host it serves\ntarget    a shape chat accepts',''],
+ ['store','The watch is saved','','A new watch','review-chat   last seen: nothing yet',''],
+ ['loop','The next round picks it up','','Who is due','review-chat   new, so now','15 s at most'],
+ ['store','It notes where things stand','For a chat, the start is simply now. Old posts do not wake anyone. From here on, only news counts.','What is saved','last seen   14:01:52','',{end:1}]]},
+'A site hangs':{bad:1,steps:[
+ ['work','The ticket site stops answering','The connection opens, then nothing.','On the ticket site','...','',{bad:1}],
+ ['rw','One worker is stuck on it','Three are still free. No second read of the same watch is started.','Record workers','1   ticket-318   waiting\n2   free\n3   free\n4   free','',{bad:1,slot:1}],
+ ['loop','After 10 seconds the loop moves on','Later rounds do not wait for that read again.','The round','ticket-318   still going\nthe rest     done','10 s'],
+ ['cmp','Everyone else is served on time','When the slow answer does come, a later round picks it up and it still counts.','This round','pr-42         one line\nreview-chat   no change',''],
+ ['wake','builder gets its merge anyway','','The message',HEAD+'CLOSED pr-42 src=github :: PR #42 merged; watch ended',''],['d1','laptop-1 takes the message','','Its answer','accepted',''],['bld','builder never knew','','What builder sees','Its own news, on time.','']]},
+'An agent is away':{bad:1,steps:[
+ ['cmp','A line is ready for reviewer','','The line',chatLine,''],
+ ['wake','The message goes out','','To','reviewer@laptop-1',''],
+ ['d1','laptop-1 says no','reviewer\'s session is not running.','Its answer','refused',' ',{bad:1}],
+ ['wake','So nothing is saved','The last copy stays as it was. To watchwire, the post is still news.','What is saved','last seen   14:01:52, not moved','',{}],
+ ['cmp','The next round finds it again','','The line, again',chatLine,'15 s later'],
+ ['wake','And sends it again','This goes on until the message is accepted. An agent could see the same news twice, so it should be able to take that.','To','reviewer@laptop-1',''],
+ ['d1','This time it is accepted','','Its answer','accepted',''],['rev','reviewer gets the post','Late, but not lost.','What reviewer reads',HEAD+chatLine,'']],
+ end:['store','Only now does the watch move on','','What is saved','last seen   14:03:10',['wake']]},
+'nas-1: goes dark':{bad:1,steps:[
+ ['pn','Each minute nas-1 says it is fine','The pusher checks that the backup log is fresh and sends one short report.','The report','node         nas-1\nbackup-log   fresh','0 s'],
+ ['api','watch-1 takes the report','','watch_report','node         nas-1\nbackup-log   true',''],
+ ['store','It keeps the report and the time','Good news wakes nobody.','Last report per host','nas-1   just now   backup-log: true',''],
+ ['pn','Then nas-1 loses power','The pusher goes down with the machine. It cannot say that anything is wrong.','From nas-1','nothing','0 s again',{bad:1,jump:1,dark:'nas-1'}],
+ ['store','No new report comes in','The last one still says "fine", but it is getting old. After 5 minutes it no longer counts.','Last report per host','nas-1   5 minutes ago   backup-log: true, but too old','300 s',{cut:['pn','api'],dark:'nas-1'}],
+ ['loop','The loop reads the old report','','Who is due','nas-watch   yes','375 s at most'],
+ ['cmp','The report was fresh, now it is stale','So silence makes a line too.','The line it makes','NEW nas-watch src=process :: Node nas-1 report stale: no report within 300 s, pusher or node is down','375 s at most'],
+ ...tail('NEW nas-watch src=process :: Node nas-1 report stale: no report within 300 s, pusher or node is down','agents-1','tri','triage goes to look at nas-1','When reports come in again, triage is told that too.')]},
+'A ticket':{steps:[
+ ['work','Someone moves ticket OPS-318','It is handed over to be tested. triage asked to hear about this ticket.','On the ticket','status    In Progress > Ready to Test\ncomment   from Alex Example','0 s'],
+ ['rw','A record worker reads the ticket','It brings back only the parts that count: comments, status and assignee.','What it brings back','status     Ready to Test\nassignee   Alex Example\ncomments   4','75 s at most',{also:['loop']}],
+ ['cmp','Two things are new','Each makes its own line. A typo fixed in the description would make none.','The lines it makes','NEW ops-318 src=jira :: OPS-318 comment by Alex Example at 14:02:41\nNEW ops-318 src=jira :: OPS-318 status: In Progress → Ready to Test','75 s at most'],
+ ...tail('NEW ops-318 src=jira :: OPS-318 comment by Alex Example at 14:02:41\nNEW ops-318 src=jira :: OPS-318 status: In Progress → Ready to Test','agents-1','tri','triage starts testing','Two changes, one wake.')],
+ end:['store','The new copy is saved','The ticket is still open, so the watch goes on.','What is saved','status     Ready to Test\ncomments   4',['wake']]},
+'A cloud limit':{steps:[
+ ['cloud','Storage use passes 80 percent','No one gets a mail about it. release set a watch with the number that matters.','In the cloud account','storage used   84 percent','0 s'],
+ ['loop','The loop runs the check itself','Cloud checks can be slow. So one runs in the background, at the gap the watch asks for, and no worker is held.','The check','name       storage\nasks       read-only, never a change\nwake if    above 80\ngap        5 minutes',''],
+ ['cmp','It was under 80, now it is over','Only the crossing makes a line. Going from 84 to 85 would not.','The line it makes','NEW storage-limit src=azure :: Azure check storage: now above 80, value 84',''],
+ ...tail('NEW storage-limit src=azure :: Azure check storage: now above 80, value 84','agents-1','rel','release makes room','If it drops back under 80, release hears that too.')],
+ end:['store','The new side is saved','From now on, "above" is normal for this watch.','What is saved','above 80   yes',['wake']]},
+'A web page':{steps:[
+ ['web','The status page changes','The queue on the shop has grown past what release allows.','On the page','{"queue": 640}','0 s'],
+ ['rw','A record worker loads the page','It may only load pages from hosts on a short list.','What it brings back','queue   640','75 s at most',{also:['loop']}],
+ ['cmp','The value crossed the line','In the line, gt means greater than. If the page did not answer at all, that would be news too.','The line it makes','NEW shop-queue src=http_probe :: https://status.example.com/shop now gt 500 (value 640)','75 s at most'],
+ ...tail('NEW shop-queue src=http_probe :: https://status.example.com/shop now gt 500 (value 640)','agents-1','rel','release looks at the shop','')],
+ end:['store','The new side is saved','','What is saved','above 500   yes',['wake']]},
+'A shared note':{steps:[
+ ['kb','triage writes up what it found','reviewer has been waiting for this note. The two never have to talk.','The new note','login-outage-cause\n# Login outage: the cause','0 s'],
+ ['rw','A record worker asks for the note','For days the answer was "no such note", and that was fine. A note can be watched before it exists.','What it brings back','login-outage-cause   exists','75 s at most',{also:['loop']}],
+ ['cmp','Now it is there','','The line it makes','NEW outage-note src=kb :: KB topic login-outage-cause written: Login outage: the cause','75 s at most'],
+ ...tail('NEW outage-note src=kb :: KB topic login-outage-cause written: Login outage: the cause','laptop-1','rev','reviewer reads the note','It gets the name of the note, then opens it.')],
+ end:['store','A mark of the text is saved','Any later edit gives a new mark, and one more wake.','What is saved','a short digest of the text',['wake']]},
+'laptop-1: a session ends':{steps:[
+ ['bld','builder\'s session ends','The terminal was closed by mistake. builder cannot tell anyone.','On laptop-1','session builder   gone','0 s'],
+ ['pl','The pusher next to it notices','Agent hosts can run a pusher too. Agents then look out for each other. Two misses in a row make it down.','Two rounds','round 1   builder: no\nround 2   builder: no, so it is down','120 s at most'],
+ ['api','It reports in','','watch_report','node      laptop-1\nbuilder   false','120 s at most'],['store','The report is kept','','Last report per host','laptop-1   just now   builder: false',''],
+ ['loop','The loop finds the watch due','','Who is due','laptop-sessions   yes','195 s at most'],['cmp','builder was up, now it is down','','The line it makes','NEW laptop-sessions src=process :: Process builder down on laptop-1','195 s at most'],
+ ...tail('NEW laptop-sessions src=process :: Process builder down on laptop-1','laptop-1','rev','reviewer brings builder back','The news went out to watch-1 and came home to the same laptop.')]},
+'agents-1: a session ends':{steps:[
+ ['rel','release crashes in the night','Seven other agents on this host carry on.','On agents-1','session release   gone','0 s'],
+ ['pa','The pusher there notices','One pusher checks every session on the host.','Two rounds','round 1   release: no\nround 2   release: no, so it is down','120 s at most'],
+ ['api','It reports in','','watch_report','node      agents-1\ntriage    true\nrelease   false','120 s at most'],['store','The report is kept','','Last report per host','agents-1   just now   release: false',''],
+ ['loop','The loop finds the watch due','','Who is due','agent-pool   yes','195 s at most'],['cmp','release was up, now it is down','triage was up and still is, so it makes no line.','The line it makes','NEW agent-pool src=process :: Process release down on agents-1','195 s at most'],
+ ...tail('NEW agent-pool src=process :: Process release down on agents-1','agents-1','tri','triage starts release again','If both were gone, a watch owned by an agent on laptop-1 would be the one to help.')]},
+'watch-1: a restart':{steps:[
+ ['loop','The service is restarted','An update, say. For a moment nobody is looking.','On watch-1','watchwire   stopped','',{bad:1}],
+ ['store','Everything it knew is in one file','','What is kept','every watch\nevery last copy\nthe last report of each host',''],
+ ['loop','It starts again and takes up the list','Starting up wakes nobody by itself.','Who is due','all of them',''],
+ ['cw','The workers look again','They ask for what came after the last post seen, not after the restart.','What the watch says','last seen   14:01:52',''],
+ ['cmp','One post came in while it was away','','The line it makes',chatLine,''],
+ ...tail(chatLine,'laptop-1','rev','reviewer missed nothing','')],
+ end:['store','The new place is saved','','What is saved','last seen   14:03:10',['wake']]},
+'db-1: an error in a log':{steps:[
+ ['pdb','The database logs an error','The pusher reads the end of the log each minute and looks for the words triage gave it.','The end of the log','ERROR: could not extend file, no space left','0 s'],
+ ['api','It reports in','A match counts the first time. There is no waiting for a second one, as there is with a dead job.','watch_report','node        db-1\ndisk-full   true','60 s at most'],
+ ['store','The report is kept','The log itself never leaves db-1. Only the yes or no does.','Last report per host','db-1   just now   disk-full: true',''],
+ ['loop','The loop finds the watch due','','Who is due','db-errors   yes','135 s at most'],['cmp','It did not match before, now it does','While the words stay there, it stays quiet.','The line it makes','NEW db-errors src=process :: Check disk-full matched on db-1','135 s at most'],
+ ...tail('NEW db-errors src=process :: Check disk-full matched on db-1','agents-1','tri','triage frees some space','')]},
+'edge-1: watch-1 goes dark':{bad:1,steps:[
+ ['out','Each minute edge-1 calls watch-1','watchwire looks after every other machine. So one small check, on a machine of its own, looks after watchwire.','The question','watch-1, are you there?','0 s'],
+ ['api','watch-1 answers','All is well, so nobody hears about it.','The answer','yes',''],
+ ['api','Then watch-1 loses power','Every watch stops with it. watchwire cannot tell anyone that it is gone.','From watch-1','nothing','0 s again',{bad:1,dark:'watch-1'}],
+ ['out','edge-1 calls twice and hears nothing','It also calls a third machine, to be sure its own line works. That one answers, so the trouble is at watch-1.','Two rounds','round 1   watch-1: no    third machine: yes\nround 2   watch-1: no    third machine: yes','120 s at most',{cut:['out','api'],dark:'watch-1'}],
+ ['d2','edge-1 sends the message itself','It hands the message to the whisper server on edge-1 itself, which passes it to agents-1. watch-1 plays no part.','The message','watch-1 looks DOWN at 14:05:10: 2 checks in a row failed while ...','120 s at most'],
+ ['tri','triage gets watch-1 going again','edge-1 sends one more message when watch-1 answers again.','What comes later','watch-1 is BACK','']]}};
+const GROUPS=[['Hubs',['Someone posts','A ticket','A merge','A cloud limit','A web page','A shared note']],['Agent hosts',['laptop-1: a session ends','agents-1: a session ends']],['Plain hosts',['watch-1: a restart','db-1: an error in a log','batch-1: a job dies','nas-1: goes dark','edge-1: watch-1 goes dark']],['Also',['A new watch','A site hangs','An agent is away']]];
+// The place a play mark sits on, and the follow it starts.
+const MARKS={chat:'Someone posts',work:'A ticket',code:'A merge',cloud:'A cloud limit',web:'A web page',kb:'A shared note','laptop-1':'laptop-1: a session ends','agents-1':'agents-1: a session ends','watch-1':'watch-1: a restart','db-1':'db-1: an error in a log','batch-1':'batch-1: a job dies','nas-1':'nas-1: goes dark','edge-1':'edge-1: watch-1 goes dark'};
+const INFO={chat:['Team chats, mailboxes and meeting guests. watchwire reads them and never writes.','Wakes on','a new post, a matching mail, a guest who leaves'],work:['Ticket and approval systems.','Wakes on','a comment, a status, an assignee, a new approval'],code:['Code hosts, pipelines and content networks.','Wakes on','a review, a check, a merge, a release, a deploy'],cloud:['Cloud values, or any read-only MCP tool\'s answer.','Wakes on','a value that appears, changes or crosses a number'],web:['Pages, JSON values and certificates.','Wakes on','a value over a limit, a page gone, an expiry coming up'],kb:['Notes agents share.','Wakes on','a topic written, edited or removed'],
+ cw:['Reads chats. They have their own four workers, so slow chats hold up nothing else.','Limits','4 at once\na round waits 10 s at most'],rw:['Reads everything that is not a chat and sits on another machine.','Limits','4 at once\na round waits 10 s at most'],loop:['One loop for all watches. It asks which are due and starts the reads.','Timing','every 15 s\nmost watches: once in 60 s\nslower sources: up to their own gap'],cmp:['Sets the new copy beside the last one. A difference becomes one line. The same means silence.','It also handles','a rate limit (429): the watch stops at once\n3 errors in a row: the watch stops, owner told'],api:['The six tools agents and pushers call.','Tools','watch_sources  watch_list  watch_events\nwatch_add  watch_remove  watch_report'],wake:['Puts all lines for one owner into one message and sends it.','Rule','the last copy moves only after "accepted"'],store:['One SQLite file. A restart carries on from here.','Holds','every watch and its last copy\nthe newest 200 events of each watch\nthe last report of each host'],
+ d1:['You bring this part. It takes a message and hands it to the session it names.','Address','reviewer@laptop-1, builder@laptop-1'],d2:['You bring this part. It takes a message and hands it to the session it names.','Address','triage@agents-1, release@agents-1'],pdb:['Runs this host\'s checks and reports them. It opens no port.','Timing','every 60 s'],pl:['Checks that the sessions on this host are alive, and reports in.','Timing','every 60 s\n2 misses in a row before it says down'],pa:['Checks that the sessions on this host are alive, and reports in.','Timing','every 60 s\n2 misses in a row before it says down'],pn:['Runs this host\'s checks and reports them. It opens no port.','Timing','every 60 s'],pb:['Runs this host\'s checks and reports them. It opens no port.','Timing','every 60 s\n2 misses in a row before it says down'],job:['An ordinary scheduled job. It knows nothing about watchwire.','Watched by','the pusher next to it'],out:['A small check on a machine of its own. It calls watch-1 and speaks up when nothing answers, because watch-1 cannot report its own end.','Timing','every 60 s\n2 misses, then it sends a message itself']};
+for(const a of['rev','bld','tri','rel'])INFO[a]=['An agent session. It adds watches, sleeps, and is woken with the news.','It never','polls, or keeps a script running to look'];
+const $=i=>document.getElementById(i),NS='http://www.w3.org/2000/svg';
+let h='<text x="14" y="28" font-size="17" font-weight="700">Where things happen</text>';
+for(const[n,s,x,y,w,H,c]of ZONES)h+=`<rect class="zone" id="z-${n}" x="${x}" y="${y}" width="${w}" height="${H}" rx="12" fill="var(--${c}bg)" stroke="var(--${c})"/><text x="${x+16}" y="${y+29}" font-size="17" font-weight="700">${n}<tspan dx="10" font-size="14" font-weight="500" style="fill:var(--${c})">${s}</tspan></text><g class="off" id="o-${n}" visibility="hidden"><rect x="${x+w-140}" y="${y+10}" width="96" height="26" rx="13"/><text x="${x+w-92}" y="${y+28}" font-size="14" font-weight="700" text-anchor="middle">no power</text></g>`;
+for(const k in W)h+=`<path class="wire" id="w-${k.replace('>','-')}" d="${W[k]}"/>`;
+for(const k in B){const[t,s,x,y,w,H,c,n]=B[k];h+=`<g class="box" id="b-${k}" tabindex="0" role="button" aria-label="${t}"><rect class="b" x="${x}" y="${y}" width="${w}" height="${H}" rx="8" stroke="var(--${c})"/><text x="${x+12}" y="${y+(s?26:37)}" font-size="16" font-weight="650">${t}</text><text class="s" x="${x+12}" y="${y+47}" font-size="13.5">${s}</text>`;
+ for(let i=0;i<(n||0);i++)h+=`<rect class="slot" x="${x+12+i*37}" y="${y+66}" width="31" height="30" rx="5" fill="var(--bg)" stroke="var(--${c})"/>`;
+ if(k==='loop')h+=`<g transform="translate(${x+w/2} ${y+80})"><circle r="19" fill="var(--bg)" stroke="var(--svc)" stroke-width="1.6"/><line id="hand" y2="-14" stroke="var(--svc)" stroke-width="2.6" stroke-linecap="round"/></g>`;
+ if(k==='cmp')h+=`<g fill="var(--bg)" stroke="var(--svc)"><rect x="${x+34}" y="${y+62}" width="36" height="38" rx="4"/><rect x="${x+92}" y="${y+62}" width="36" height="38" rx="4"/></g><text class="s" x="${x+52}" y="${y+86}" font-size="12" text-anchor="middle">old</text><text class="s" x="${x+110}" y="${y+86}" font-size="12" text-anchor="middle">new</text>`;
+ if(k==='store')['watches','last copies','events','host reports'].forEach((t,i)=>{h+=`<rect x="${x+12+i*131}" y="${y+62}" width="123" height="32" rx="6" fill="var(--svcbg)" stroke="var(--svc)"/><text x="${x+73+i*131}" y="${y+83}" font-size="13.5" text-anchor="middle">${t}</text>`});
+ h+='</g>'}
+for(const m in MARKS){const z=ZONES.find(z=>z[0]===m),[x,y]=z?[z[2]+z[4]-24,z[3]+23]:[B[m][2]+B[m][4]-22,B[m][3]+B[m][5]-20];h+=`<g class="mark" tabindex="0" role="button" aria-label="Follow: ${MARKS[m]}" data-f="${MARKS[m]}"><circle cx="${x}" cy="${y}" r="13"/><path d="M${x-4} ${y-6.5}L${x+7} ${y}L${x-4} ${y+6.5}Z"/></g>`}
+h+='<g id="badges"></g><circle id="dot" r="10" visibility="hidden"/>';
+$('svg').innerHTML=h;
+let name=null,at=0,playing=false,timer=0,raf=0;const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const steps=()=>{const s=S[name];return s.end?[...s.steps,[...s.end.slice(0,5),'',{from:s.end[5][0]}]]:s.steps};
+const found=(a,b)=>{const f=$(`w-${a}-${b}`);if(f)return[f,0];const r=$(`w-${b}-${a}`);return r?[r,1]:null};
+const prev=(st,i)=>st[i][6]?.from||(i?st[i-1][0]:null);
+function paint(i){const st=steps(),cur=st[i],svg=$('svg');svg.classList.add('run');
+ for(const e of svg.querySelectorAll('.box,.wire'))e.classList.remove('seen','now','bad','pick','sick','dead','cut');
+ for(const e of svg.querySelectorAll('.slot'))e.setAttribute('fill','var(--bg)');
+ for(const z of ZONES){$('z-'+z[0]).classList.remove('dark');$('o-'+z[0]).setAttribute('visibility','hidden')}
+ const marks={};
+ for(let j=0;j<=i;j++){const[b,,,,,,f={}]=st[j];$('b-'+b).classList.add('seen');for(const a of f.also||[])$('b-'+a).classList.add('seen');(marks[b]||=[]).push(j+1);
+  if(f.slot||(name==='A site hangs'&&j>=1))$('b-rw').querySelector('.slot').setAttribute('fill','var(--bad)');
+  $('b-'+b).classList.toggle('sick',!!f.bad&&j===0);
+  const p=prev(st,j);if(f.dark){const z=ZONES.find(z=>z[0]===f.dark);$('z-'+f.dark).classList.add('dark');$('o-'+f.dark).setAttribute('visibility','visible');for(const k in B){const q=B[k];if(q[2]>z[2]&&q[2]<z[2]+z[4]&&q[3]>z[3]&&q[3]<z[3]+z[5])$('b-'+k).classList.add('dead')}}
+  if(f.cut){const w=found(...f.cut)[0];w.classList.remove('seen');w.classList.add('cut')}
+  if(p&&!f.jump&&!f.cut){const w=found(p,b);if(w){w[0].classList.add('seen');w[0].classList.toggle('bad',!!f.bad)}}
+  if(f.also?.includes('loop')){const w=found('loop',b);w&&w[0].classList.add('seen')}}
+ if(['cw','rw'].includes(cur[0])&&!cur[6]?.bad)$('b-'+cur[0]).querySelector('.slot').setAttribute('fill','var(--hot)');
+ const n=$('b-'+cur[0]);n.classList.add('now');if(cur[6]?.bad)n.classList.add('bad');
+ $('badges').innerHTML=Object.entries(marks).map(([b,ns])=>ns.map((v,i)=>{const[,,x,y,w]=B[b],k=ns.length-1-i;return`<g class="badge"><circle cx="${x+w-4-k*26}" cy="${y+1}" r="12"/><text x="${x+w-4-k*26}" y="${y+5.5}">${v}</text></g>`}).join('')).join('');
+ $('meta').textContent=`${name}. ${i+1} of ${st.length}`+(cur[5]?.trim()?`. Time so far: ${cur[5]}`:'');
+ $('title').textContent=cur[1];$('text').textContent=cur[2];$('dhead').textContent=cur[3];$('data').textContent=cur[4];
+ $('back').disabled=i===0;$('next').disabled=i===st.length-1;$('play').disabled=false;$('play').textContent=playing?'Pause':i===st.length-1?'Play again':'Play';$('clear').disabled=false}
+function stop(){clearTimeout(timer);cancelAnimationFrame(raf);$('dot').setAttribute('visibility','hidden')}
+function go(i,move=true){stop();const st=steps();at=i;const arrive=()=>{$('dot').setAttribute('visibility','hidden');if(i===st.length-1)playing=false;paint(i);if(playing)timer=setTimeout(()=>go(i+1),1600+(st[i][2].length+st[i][4].length/3)*26)};
+ const c=st[i][6]?.cut,p=prev(st,i),w=move&&!calm&&(c?found(...c):p&&!st[i][6]?.jump&&found(p,st[i][0])),far=c?.5:1;if(c&&w)paintCut(st[i]);if(!w)return arrive();
+ const len=w[0].getTotalLength(),ms=Math.max(500,Math.min(1300,len*3.2));let t0;$('dot').setAttribute('class',st[i][6]?.bad||c?'bad':'');$('dot').setAttribute('visibility','visible');
+ const f=t=>{t0??=t;const k=Math.min(1,(t-t0)/ms),e=k<.5?2*k*k:1-2*(1-k)*(1-k),q=w[0].getPointAtLength(len*(w[1]?1-e*far:e*far));$('dot').setAttribute('cx',q.x);$('dot').setAttribute('cy',q.y);k<1?raf=requestAnimationFrame(f):arrive()};raf=requestAnimationFrame(f)}
+function paintCut(x){const w=found(...x[6].cut)[0];w.classList.remove('seen');w.classList.add('cut')}
+function start(n){name=n;playing=!calm;press();go(0)}
+function press(){for(const b of $('top').querySelectorAll('button'))b.setAttribute('aria-pressed',b.textContent===name)}
+function whole(){stop();playing=false;name=null;press();$('svg').classList.remove('run');for(const e of $('svg').querySelectorAll('.box,.wire'))e.classList.remove('seen','now','bad','pick','sick','dead','cut');for(const e of $('svg').querySelectorAll('.slot'))e.setAttribute('fill','var(--bg)');$('badges').innerHTML='';for(const z of ZONES){$('z-'+z[0]).classList.remove('dark');$('o-'+z[0]).setAttribute('visibility','hidden')}
+ $('meta').textContent='A made-up setup';$('title').textContent='Press a play mark, and follow what happens there';$('text').textContent='watchwire looks at the places on the left, and hears from the hosts below. When something changes, it wakes the one agent on the right that asked.';$('dhead').textContent='Or click a box to see what it does';$('data').textContent='orange   where things happen\ngreen    parts of watchwire\npurple   agents\nblue     plain machines';for(const b of['back','next','play','clear'])$(b).disabled=true}
+function look(k){stop();playing=false;for(const e of $('svg').querySelectorAll('.pick'))e.classList.remove('pick');$('b-'+k).classList.add('pick');const[t,dh,d]=INFO[k];$('meta').textContent=name?`Paused: ${name}`:'What this box does';$('title').textContent=B[k][0];$('text').textContent=t;$('dhead').textContent=dh;$('data').textContent=d;if(name)$('play').textContent='Play';else $('clear').disabled=false}
+for(const[g,list]of GROUPS){const d=document.createElement('div');d.className='group';const l=document.createElement('span');l.textContent=g;d.append(l);for(const k of list){const b=document.createElement('button');b.textContent=k;b.onclick=()=>start(k);d.append(b)}$('top').append(d)}
+for(const e of $('svg').querySelectorAll('.mark')){e.onclick=()=>start(e.dataset.f);e.onkeydown=v=>{if(v.key==='Enter'||v.key===' '){v.preventDefault();start(e.dataset.f)}}}
+for(const k in B){const e=$('b-'+k);e.onclick=()=>look(k);e.onkeydown=v=>{if(v.key==='Enter'||v.key===' '){v.preventDefault();look(k)}}}
+$('back').onclick=()=>{playing=false;go(at-1,false)};$('next').onclick=()=>{playing=false;go(at+1)};$('clear').onclick=whole;
+$('play').onclick=()=>{if(playing){playing=false;stop();paint(at)}else{playing=true;const e=at===steps().length-1;go(e?0:at+1)}};
+addEventListener('keydown',e=>{if(!name)return;if(e.key==='ArrowRight'&&!$('next').disabled)$('next').click();if(e.key==='ArrowLeft'&&!$('back').disabled)$('back').click()});
+if(!calm){const spin=t=>{$('hand').setAttribute('transform',`rotate(${t/15000*360*3%360})`);requestAnimationFrame(spin)};requestAnimationFrame(spin)}
+whole();
+</script></body></html>

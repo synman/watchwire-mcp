@@ -1,0 +1,42 @@
+<evaluation>
+  <qa_pair>
+    <question>The session reviewer@node-a was woken by its watch on the reviews chat and wants its procedure. Which knowledge topic do the instructions saved on that watch tell it to follow?</question>
+    <answer>release-review-steps</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>The reviewer@node-a session once had two watches on the same chat. One has ended. What is the id of the one that still runs?</question>
+    <answer>review-chat</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>One watch of reviewer@node-a was stopped by the service and will not poll again. What reason is recorded for it?</question>
+    <answer>bad target</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>On what UTC date does the running chat watch of reviewer@node-a end? Answer as YYYY-MM-DD.</question>
+    <answer>2026-01-15</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>In the running chat watch of reviewer@node-a, how many of the recorded messages ask for a pull request review?</question>
+    <answer>2</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Who approved the pull request that builder@node-b was watching before that watch closed?</question>
+    <answer>sam</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>A process watched by builder@node-b went down and came back. How many minutes passed between the two events?</question>
+    <answer>15</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>For the node watched by builder@node-b, after how many seconds without a report is that node treated as stale?</question>
+    <answer>600</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Of all the watches of builder@node-b in any state, how many have no saved instructions?</question>
+    <answer>2</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>An agent of builder@node-b is woken by a new stable release of example/widgets. What kind of change do the saved instructions ask it to list? Answer with the adjective.</question>
+    <answer>breaking</answer>
+  </qa_pair>
+</evaluation>
