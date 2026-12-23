@@ -244,12 +244,12 @@ class KindTargetTest(unittest.TestCase):
         fake = Fake({})
         with self.assertRaises(ValueError) as cm:
             a.snapshot(fake, {"repo": REPO, "kind": "bogus"})
-        self.assertEqual(str(cm.exception), "github kind must be pr, release or issue")
+        self.assertEqual(str(cm.exception), "github kind must be pr, release, issue or repo")
         self.assertEqual(fake.calls, [])
 
 
 REFUSAL_CASES = [
-    ({"repo": REPO, "kind": "mr", "pr": 1}, "github kind must be pr, release or issue"),
+    ({"repo": REPO, "kind": "mr", "pr": 1}, "github kind must be pr, release, issue or repo"),
     ({"repo": REPO}, "github pr watch needs pr"),
     ({"repo": REPO, "kind": "pr"}, "github pr watch needs pr"),
     ({"repo": REPO, "kind": "issue"}, "github issue watch needs issue"),

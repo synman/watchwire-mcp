@@ -137,7 +137,7 @@ Rules: 1 to 4000 characters, no control characters except newline and tab, and n
 **Changing them.** No tool edits a watch. To change the instructions or the end time with no gap:
 
 1. Add a second watch with a new id, the same target, the new instructions and `days` counted from now.
-2. Wait until the old watch has polled once more. The new watch sets its starting point silently within about 15 s, so a change just before that is only the old one's to report. 2 minutes covers the sources that poll every 60 s. Wait 6 minutes for `presence` and `smoke_pack`, 16 for `crashlytics` and `venafi_certificate`, the `interval` plus 2 minutes for `azure` and `mcp`, and a chat's own `poll_seconds` plus a minute when it is longer (proof: `grep "^MIN_POLL" watchwire_mcp/adapters/*.py`; `watchwire_mcp/poller.py` `CHAT_POLL_SECONDS`).
+2. Wait until the old watch has polled once more. The new watch sets its starting point silently within about 15 s, so a change just before that is only the old one's to report. 2 minutes covers the sources that poll every 60 s. Wait 6 minutes for `presence` and `smoke_pack`, 16 for `crashlytics` and `venafi_certificate`, the `interval` plus 2 minutes for `azure`, `mcp` and a repository watch, and a chat's own `poll_seconds` plus a minute when it is longer (proof: `grep "^MIN_POLL" watchwire_mcp/adapters/*.py`; `watchwire_mcp/poller.py` `CHAT_POLL_SECONDS`).
 3. Remove the old watch. Its stored events are deleted with it, so read them with `watch_events` first if you still need them.
 
 A change that lands while both run wakes the owner twice. Handle it once.
@@ -318,6 +318,45 @@ The first poll is silent. Then each change gives one line, word for word from `a
 - `KB topic %s removed`
 
 It wakes on every edit of the text and needs no re-arming. A change to the keywords or date alone wakes nobody. The store does not say who wrote, so your own edit wakes you too. Two edits inside a minute give one wake. It runs in the service, so it uses none of a node's 128 checks (proof: `tests/test_adapter_kb.py`).
+
+## Repository watches
+
+A `github` watch with `kind` `repo` follows a whole repository. You do not need to know the issue or pull request number first.
+
+```json
+{"watch_id": "repo-inbox", "source": "github", "owner": "<session>@<host>",
+ "target": {"kind": "repo", "repo": "<owner>/<name>",
+            "events": ["issue_opened", "pr_opened", "issue_comment"],
+            "skip_actors": ["my-bot[bot]"], "interval": 300},
+ "confirmed": false}
+```
+
+**Events.** `events` lists what wakes you. Left out, it is `issue_opened`, `pr_opened` and `release` (proof: `adapters/github.py` `DEFAULT_EVENTS`).
+
+| Event | Wakes on |
+|---|---|
+| `issue_opened` | a new issue |
+| `pr_opened` | a new pull request |
+| `issue_comment` | a new comment on any issue or pull request |
+| `pr_review_comment` | a new comment on a line of a pull request |
+| `issue_closed` | an issue that closes |
+| `pr_closed` | a pull request that merges or closes, and the line says which |
+| `release` | a stable release, or a prerelease made stable |
+| `prerelease` | a new prerelease |
+
+**Whose acts wake nobody.** `skip_actors` is a list of up to 50 login names, matched in any letter case. It is empty by default. Put your own login there when you write in the repository you watch.
+
+**How often it reads.** `interval` is 60 to 86400 seconds, 300 by default. One poll makes one call for each list your events need, 5 at most, and all of them count against the hourly limit of the `gh` account on the service host. If GitHub refuses a call for that limit, the watch tries again later and stays active.
+
+**What it does not tell you.**
+
+- The first read is silent. Only what happens after it wakes you.
+- It reads the newest page of each list. When more arrives between two reads than that page holds, one line says so: look at the repository for the rest.
+- A line gives the number, the login and the title of an issue or pull request. It never holds the text of a comment.
+- A review with no line comment, such as a plain approval, gives no line. Watch that pull request with `pr` for its reviews.
+- Pushes, branches, tags and failed workflow runs give no line.
+
+A repository watch never closes by itself (proof: `tests/test_adapter_github_repo.py`).
 
 ## Timers
 

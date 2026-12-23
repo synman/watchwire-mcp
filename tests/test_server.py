@@ -319,7 +319,7 @@ def test_watch_sources_github_entry_names_kinds(mcp):
     result = tool(mcp, "watch_sources")()
     entry = next(s for s in result["sources"] if s["source"] == "github")
     assert entry["required"] == ["repo"]
-    assert entry["optional"] == ["issue", "kind", "pr"]
+    assert entry["optional"] == ["events", "interval", "issue", "kind", "pr", "skip_actors"]
 
 
 def test_watch_add_refusals(store, mcp):

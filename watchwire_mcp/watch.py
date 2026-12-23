@@ -134,7 +134,8 @@ def watch_call(adapter):
 
 TRANSIENT_WATCH_TEXT = ("quota", "timed out", "timeout", "temporarily", "connection reset",
                         "connection refused", "nodename nor servname", "name or service not known",
-                        "bad gateway", "service unavailable", "gateway time-out")
+                        "bad gateway", "service unavailable", "gateway time-out",
+                        "api rate limit exceeded for")  # GitHub's hourly limit, an HTTP 403 that ends by itself
 
 TRANSIENT_WATCH_HTTP = re.compile(r"\b(http|status|code)\D{0,12}\b(502|503|504)\b")
 

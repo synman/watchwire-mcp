@@ -41,12 +41,13 @@ def wid_of(line):
 
 
 def paged_call(tool, args, run=subprocess.run):
-    proc = run(["gh", "api", "--paginate", tool], capture_output=True, text=True, timeout=60)
+    pages = [] if args.get("one_page") else ["--paginate"]
+    proc = run(["gh", "api", *pages, tool], capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:
         raise RuntimeError("gh api %s: %s" % (tool, proc.stderr[:200]))
     decoder = json.JSONDecoder()
     text = proc.stdout
-    pages = []
+    found = []
     index = 0
     while True:
         while index < len(text) and text[index].isspace():
@@ -54,9 +55,9 @@ def paged_call(tool, args, run=subprocess.run):
         if index >= len(text):
             break
         page, index = decoder.raw_decode(text, index)
-        pages.append(page)
+        found.append(page)
     from watchwire_mcp.adapters import github
-    return github._merge(pages)
+    return github._merge(found)
 
 
 def patch_github():

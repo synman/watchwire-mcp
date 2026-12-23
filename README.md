@@ -165,6 +165,7 @@ To reach a real session, replace the example receiver with something that hands 
 | a test suite gets slower than a limit | `process`, check `json_above` |
 | a web page or JSON value crosses a line, or a site goes down | `http_probe` |
 | a pull request, issue or release moves | `github`, `stash` |
+| anything new lands in a whole repository | `github` with `kind` `repo` |
 | someone posts, mails, comments or approves | `chat`, `mail`, `jira`, `servicenow`, `snow_approvals` |
 | an Azure value changes or crosses a number | `azure` |
 | an app's crash report changes | `crashlytics` |

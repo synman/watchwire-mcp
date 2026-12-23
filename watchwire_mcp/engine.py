@@ -90,6 +90,8 @@ def _poll_one(wid, w, get_call, now, last, fails):
             raise
         adapter = None
     gap = max(getattr(adapter, "MIN_POLL", 0), 60)
+    if hasattr(adapter, "poll_gap"):
+        gap = max(gap, adapter.poll_gap(w["target"]))
     if last.get(wid) is not None and now - last[wid] < gap:
         return [], []
     if w.get("expires") is not None and now >= w["expires"]:
