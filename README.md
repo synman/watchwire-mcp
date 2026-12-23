@@ -9,7 +9,7 @@ An AI agent session cannot wait. It stops when its turn ends, so it misses the r
 - **A failed send is tried again.** The change is kept until your agent's side accepts it, or until the thing changes back.
 - **Read-only.** The service reads what it watches and never writes to it.
 
-**See it run:** open [docs/teardown/index.html](docs/teardown/index.html) in a browser. It is a map of a made-up setup. Press a play mark on any hub or host, and follow what happens there to the agent it wakes.
+**See it run:** open the [live map](https://synman.github.io/watchwire-mcp/teardown/). It is a map of a made-up setup. Press a play mark on any hub or host, and follow what happens there to the agent it wakes.
 
 ![One possible deployment: a service host, two hosts with agents, three hosts with only a pusher, one outside check, and six kinds of event hub](docs/images/deployment.svg)
 
@@ -180,7 +180,7 @@ All 19, with every key they take: [reference](docs/reference.md#sources).
 | Read | To |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | see how the parts fit, what is promised and what is not |
-| [docs/teardown/index.html](docs/teardown/index.html) | follow an event through a whole setup |
+| [the live map](https://synman.github.io/watchwire-mcp/teardown/), kept in `docs/teardown/index.html` | follow an event through a whole setup |
 | [docs/install-guide.md](docs/install-guide.md) | run it for real, as a systemd service or a container, with pushers |
 | [docs/operators-guide.md](docs/operators-guide.md) | run it day to day, and learn each source in depth |
 | [docs/reference.md](docs/reference.md) | look up a tool, source, check kind or setting |

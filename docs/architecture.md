@@ -30,7 +30,7 @@ A `process` watch has one more hop. The pusher runs the checks every 60 seconds 
 
 ![One possible deployment](images/deployment.svg)
 
-This one is made up. The [teardown page](teardown/index.html) brings the same setup to life. It mixes two kinds of host:
+This one is made up. The [live map](https://synman.github.io/watchwire-mcp/teardown/) brings the same setup to life. It mixes two kinds of host:
 
 - **Agentic hosts** run agent sessions. They add watches and get woken. `laptop-1` and `agents-1` also run a pusher, so agents can watch each other's sessions.
 - **Deterministic hosts** run plain services and scheduled jobs, with no agent. `db-1`, `batch-1` and `nas-1` run only a pusher. `watch-1` runs only the service. `edge-1` checks from outside that `watch-1` is up.
