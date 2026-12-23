@@ -105,21 +105,22 @@ class Store:
     def add(self, watch_id, source, target, owner, days=None, now=None, instructions=None,
             cursor=None, expires=None, once=False):
         now = _clock(now)
+        # One connection and one write transaction: the existence check and the insert cannot interleave.
         with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
             if c.execute("SELECT 1 FROM watches WHERE id = ?", (watch_id,)).fetchone():
                 raise ValueError("watch already exists: %s" % watch_id)
-        if source not in SOURCES:
-            raise ValueError("unknown source: %s" % source)
-        if not config.owner_host_ok(owner):
-            raise ValueError(config.owner_refusal(owner))
-        if not isinstance(target, dict):
-            raise ValueError("target must be a JSON object")
-        if source == "chat":
-            if not isinstance(target.get("id"), str) or not target["id"]:
-                raise ValueError("chat target needs id")
-        if days is not None:
-            expires = expiry(days, now)
-        with self._conn() as c:
+            if source not in SOURCES:
+                raise ValueError("unknown source: %s" % source)
+            if not config.owner_host_ok(owner):
+                raise ValueError(config.owner_refusal(owner))
+            if not isinstance(target, dict):
+                raise ValueError("target must be a JSON object")
+            if source == "chat":
+                if not isinstance(target.get("id"), str) or not target["id"]:
+                    raise ValueError("chat target needs id")
+            if days is not None:
+                expires = expiry(days, now)
             c.execute("INSERT INTO watches(id, source, target, owner, expires, cursor, closed, "
                       "stopped, created, instructions, once) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)",
                       (watch_id, source, json.dumps(target), owner, expires, _dump(cursor), now,
@@ -149,6 +150,7 @@ class Store:
 
     def remove(self, watch_id, owner):
         with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT owner FROM watches WHERE id = ?", (watch_id,)).fetchone()
             if row is None:
                 raise KeyError(watch_id)

@@ -7,6 +7,8 @@ names through this module so one suite runs on both SDKs. A helper that finds ne
 raises AttributeError naming both, so a further rename fails loudly instead of reading as
 "not set".
 """
+import inspect
+from contextlib import asynccontextmanager
 from importlib import import_module
 
 try:
@@ -14,7 +16,8 @@ try:
 except ImportError:
     from mcp.server.fastmcp.exceptions import ToolError
 
-__all__ = ["ToolError", "hint", "http_client", "schema", "server_version", "transport_security"]
+__all__ = ["ToolError", "answers_without_session", "call_tool", "hint", "http_client", "is_error", "open_http",
+           "schema", "server_version", "transport_security"]
 
 _HINTS = {
     "read_only": ("read_only_hint", "readOnlyHint"),
@@ -44,6 +47,11 @@ def hint(annotations, name):
     return getattr(annotations, _either(annotations, *_HINTS[name]))
 
 
+def is_error(result):
+    """Whether a tool call result is an error: isError on 1.x, is_error on 2.x."""
+    return getattr(result, _either(result, "is_error", "isError"))
+
+
 def server_version(mcp):
     """The server version: mcp._mcp_server.version on 1.x, mcp.version on 2.x."""
     if hasattr(mcp, "_mcp_server"):
@@ -67,3 +75,40 @@ def http_client():
     """The streamable HTTP client callable: streamablehttp_client on 1.x, streamable_http_client on 2.x."""
     module = import_module("mcp.client.streamable_http")
     return getattr(module, _either(module, "streamablehttp_client", "streamable_http_client"))
+
+
+@asynccontextmanager
+async def open_http(url, headers):
+    """The streamable HTTP client with request headers, on either SDK. Yields (read, write, None): 2.x has no
+    session-id getter, so the third slot is None there."""
+    client = http_client()
+    if "headers" in inspect.signature(client).parameters:
+        async with client(url, headers=headers) as (read, write, _):
+            yield read, write, _
+        return
+    import httpx2
+
+    async with client(url, http_client=httpx2.AsyncClient(headers=headers)) as (read, write):
+        yield read, write, None
+
+
+def call_tool(manager, name, args):
+    """A ToolManager.call_tool coroutine: 2.x takes the request context as a third argument, 1.x does not."""
+    if "context" in inspect.signature(manager.call_tool).parameters:
+        return manager.call_tool(name, args, None)
+    return manager.call_tool(name, args)
+
+
+def answers_without_session(app, host):
+    """Whether the app answers an initialize with no Mcp-Session-Id: the stateless behavior, asked of the
+    app that build_http_app returned, on either SDK. Host must be one the app's transport security allows."""
+    from starlette.testclient import TestClient
+
+    body = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                       "clientInfo": {"name": "sdk-names", "version": "1"}}}
+    headers = {"Accept": "application/json, text/event-stream", "Host": host}
+    with TestClient(app) as client:
+        answer = client.post("/mcp", json=body, headers=headers)
+    assert answer.status_code == 200, answer.text
+    return "mcp-session-id" not in answer.headers

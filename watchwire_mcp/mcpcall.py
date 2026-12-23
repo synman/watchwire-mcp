@@ -1,5 +1,5 @@
 """Minimal streamable-HTTP MCP client: one read-only tools/call. No secret printed."""
-import json, os, ssl, sys, urllib.request
+import json, os, ssl, sys, threading, urllib.request
 
 from watchwire_mcp.config import env, isaac_root, mcp_bearers, mcp_url, secret
 from watchwire_mcp.wake import _NoRedirect
@@ -24,6 +24,8 @@ def _bearer():
 
 
 _CLIENTS = {}
+# Guards _CLIENTS and Client._id. Never held across a network call: Client.__init__ calls _id.
+_LOCK = threading.Lock()
 
 
 class Client:
@@ -40,8 +42,9 @@ class Client:
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, expect=False)
 
     def _id(self):
-        self.n += 1
-        return self.n
+        with _LOCK:
+            self.n += 1
+            return self.n
 
     def _post(self, body, expect=True):
         h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
@@ -107,20 +110,25 @@ class Client:
 def client_for(mount):
     """The cached Client for one MCP mount: the address config.mcp_url gives, and the server's own bearer when
     config.mcp_bearers names one, else the admin bearer."""
-    if mount not in _CLIENTS:
-        url = mcp_url(mount)
-        if not url:
-            raise RuntimeError("no MCP base: set WATCHWIRE_MCP_BASE or WATCHWIRE_PUBLIC_HOST")
-        _CLIENTS[mount] = Client(url, mcp_bearers().get(mount))
-    return _CLIENTS[mount]
+    with _LOCK:
+        cached = _CLIENTS.get(mount)
+    if cached is not None:
+        return cached
+    url = mcp_url(mount)
+    if not url:
+        raise RuntimeError("no MCP base: set WATCHWIRE_MCP_BASE or WATCHWIRE_PUBLIC_HOST")
+    made = Client(url, mcp_bearers().get(mount))
+    with _LOCK:
+        return _CLIENTS.setdefault(mount, made)
 
 
 def forget(mount=None):
     """Drop one cached mount client, or all of them when mount is None."""
-    if mount is None:
-        _CLIENTS.clear()
-    else:
-        _CLIENTS.pop(mount, None)
+    with _LOCK:
+        if mount is None:
+            _CLIENTS.clear()
+        else:
+            _CLIENTS.pop(mount, None)
 
 
 if __name__ == "__main__":

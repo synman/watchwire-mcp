@@ -74,7 +74,7 @@ def free_port():
 
 
 async def call(url, headers, name, args):
-    async with sdk_names.http_client()(url, headers=headers) as (read, write, _):
+    async with sdk_names.open_http(url, headers) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             return await session.call_tool(name, args)
@@ -503,10 +503,10 @@ def test_socket_refuses_tokenless_and_serves_bearer(store, monkeypatch):
 
         headers = {"Authorization": "Bearer " + TOKEN}
         served = asyncio.run(call(url, headers, "watch_sources", {}))
-        assert served.isError is False
+        assert sdk_names.is_error(served) is False
         assert "19" in served.content[0].text
         added = asyncio.run(call(url, headers, "watch_add", add_args))
-        assert added.isError is False
+        assert sdk_names.is_error(added) is False
         assert store.get("sock1")["owner"] == OWNER_A
         assert gate.checks_performed == 2
     finally:
@@ -590,7 +590,8 @@ def test_build_server_allowed_hosts_and_stateless(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_hosts == ["watch.example.test", "127.0.0.1:1"]
     assert sdk_names.transport_security(mcp).enable_dns_rebinding_protection is True
-    assert mcp.settings.stateless_http is True
+    assert sdk_names.answers_without_session(server.build_http_app(mcp, server.AdminTokenGate(TOKEN_HASH)),
+                                             "watch.example.test") is True
 
 
 def test_main_fails_closed_without_token(tmp_path, monkeypatch, caplog):

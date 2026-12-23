@@ -1,0 +1,84 @@
+"""The one place watchwire_mcp touches mcp SDK names. Everything else imports from here.
+
+mcp 1.x: FastMCP in mcp.server.fastmcp, transport security on the server's settings. mcp 2.x: MCPServer
+in mcp.server.mcpserver, transport security on the server, ToolError in mcp.server.mcpserver.exceptions.
+"""
+import functools
+import inspect
+import logging
+
+try:
+    from mcp.server.mcpserver import MCPServer as _Server
+    from mcp.server.mcpserver.exceptions import ToolError
+    SDK_MAJOR = 2
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as _Server
+    from mcp.server.fastmcp.exceptions import ToolError
+    SDK_MAJOR = 1
+
+__all__ = ["MCP_PATH", "SDK_MAJOR", "ToolError", "bind_transport_security", "http_app", "make_server",
+           "refusing", "registered_tools"]
+
+MCP_PATH = "/mcp"
+_TRANSLATED = (ValueError, PermissionError, KeyError)
+
+
+def make_server(name, instructions, version):
+    """A server named name, with its version set, on either SDK."""
+    if SDK_MAJOR == 2:
+        logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
+        return _Server(name, instructions=instructions, version=version)
+    mcp = _Server(name, instructions=instructions, stateless_http=True)
+    mcp._mcp_server.version = version
+    return mcp
+
+
+def bind_transport_security(mcp, security):
+    """Keep the transport security object on the server: mcp.settings on 1.x, mcp.transport_security on 2.x."""
+    if SDK_MAJOR == 2:
+        mcp.transport_security = security
+    else:
+        mcp.settings.transport_security = security
+
+
+def registered_tools(mcp):
+    """The server's tool registry, tool name to tool. Raises AttributeError if the SDK stops keeping it there."""
+    return mcp._tool_manager._tools
+
+
+def http_app(mcp, transport_security):
+    """The stateless streamable HTTP Starlette app at /mcp, with the given transport security."""
+    bind_transport_security(mcp, transport_security)
+    if SDK_MAJOR == 2:
+        return mcp.streamable_http_app(streamable_http_path=MCP_PATH, stateless_http=True,
+                                       transport_security=transport_security)
+    return mcp.streamable_http_app()
+
+
+def _refusal(exc):
+    text = str(exc.args[0]) if len(exc.args) == 1 else str(exc)
+    return ToolError(text)
+
+
+def refusing(fn):
+    """fn, with its ValueError, PermissionError and KeyError turned into a ToolError carrying the same text.
+
+    Sync and async functions both work. The wrapper keeps fn's name, docstring and signature, and its
+    __wrapped__ is the innermost function, so introspection reads the same tool as before.
+    """
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def guarded(*args, **kwargs):
+            try:
+                return await fn(*args, **kwargs)
+            except _TRANSLATED as exc:
+                raise _refusal(exc) from exc
+    else:
+        @functools.wraps(fn)
+        def guarded(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except _TRANSLATED as exc:
+                raise _refusal(exc) from exc
+    guarded.__wrapped__ = inspect.unwrap(fn)
+    return guarded

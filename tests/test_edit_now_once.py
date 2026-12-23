@@ -6,6 +6,7 @@ import threading
 
 import pytest
 
+import sdk_names
 from watchwire_mcp import mcpcall, poller, reading, server, watch
 from watchwire_mcp.adapters import jira, mcp as mcp_source, process
 from watchwire_mcp.store import Store
@@ -364,5 +365,5 @@ def test_a_tool_that_may_wait_runs_off_the_event_loop(store, monkeypatch):
     seen = []
     monkeypatch.setattr(reading, "look", lambda source, target: seen.append(threading.current_thread()) or {})
     manager = server.build_server(store)._tool_manager
-    asyncio.run(manager.call_tool("watch_add", {"source": "jira", "target": {"key": "X-1"}, "owner": OWNER}))
+    asyncio.run(sdk_names.call_tool(manager, "watch_add", {"source": "jira", "target": {"key": "X-1"}, "owner": OWNER}))
     assert seen[0] is not threading.main_thread()

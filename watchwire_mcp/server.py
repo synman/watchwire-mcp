@@ -10,17 +10,19 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import unicodedata
+from contextlib import nullcontext
 
-from mcp.server.fastmcp import FastMCP
-
-from watchwire_mcp import availability, config, reading
+from watchwire_mcp import availability, config, reading, sdk
 from watchwire_mcp.adapters import servicenow, timer
 from watchwire_mcp.checks import MAX_CHECKS, definition, validate_checks
 from watchwire_mcp.store import SOURCES, Store, expiry
 
 log = config.get_logger("server")
+# One process-wide lock: two overlapping watch_add calls for process targets must not define one check two ways.
+PROCESS_ADD_LOCK = threading.Lock()
 
 
 def node_error():
@@ -247,14 +249,12 @@ class AdminTokenGate:
         return hmac.compare_digest(digest, self._token_hash)
 
     def install(self, mcp):
-        from mcp.server.fastmcp.exceptions import ToolError
-
         original = mcp._tool_manager.call_tool
 
         async def gated(name, *args, **kwargs):
             self.checks_performed += 1
             if not self.bearer_valid.get():
-                raise ToolError(self.REFUSAL)
+                raise sdk.ToolError(self.REFUSAL)
             return await original(name, *args, **kwargs)
 
         mcp._tool_manager.call_tool = gated
@@ -338,7 +338,10 @@ def log_tool_calls(mcp):
         try:
             result = await original(name, *args, **kwargs)
         except Exception as exc:
-            cause = exc.__cause__ or exc
+            # refusing() and the SDK wrap the original exception in ToolError; log the original's type.
+            cause = exc
+            while isinstance(cause, sdk.ToolError) and cause.__cause__ is not None:
+                cause = cause.__cause__
             log.warning("tool %s failed error=%s ms=%s", name, type(cause).__name__,
                         int((time.monotonic() - started) * 1000))
             raise
@@ -348,20 +351,24 @@ def log_tool_calls(mcp):
     mcp._tool_manager.call_tool = logged
 
 
-def build_server(store):
-    from typing import Annotated
-
+def transport_security():
     from mcp.server.transport_security import TransportSecuritySettings
-    from pydantic import Field
 
-    mcp = FastMCP("watchwire-mcp", instructions=instructions(), stateless_http=True)
-    mcp._mcp_server.version = "0.1.0"
     allowed = config.allowed_hosts()
-    mcp.settings.transport_security = TransportSecuritySettings(
+    return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=allowed,
         allowed_origins=["https://" + h for h in allowed] + ["http://" + h for h in allowed],
     )
+
+
+def build_server(store):
+    from typing import Annotated
+
+    from pydantic import Field
+
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.1.0")
+    sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
     def watch_sources() -> dict:
@@ -581,8 +588,12 @@ def build_server(store):
             }
         if watch_id is None:
             watch_id = "%s-%s" % (source, secrets.token_hex(4))
-        watch = store.add(watch_id, source, target, owner, days=days, instructions=instructions,
-                          cursor=cursor, expires=expires, once=once)
+        # The process check is re-run under the lock, so two overlapping adds cannot both pass it.
+        with PROCESS_ADD_LOCK if source == "process" else nullcontext():
+            if source == "process":
+                _check_process_target(target, store)
+            watch = store.add(watch_id, source, target, owner, days=days, instructions=instructions,
+                              cursor=cursor, expires=expires, once=once)
         log.info("watch added id=%s source=%s owner=%s instructions_chars=%d", watch_id, source, owner,
                  len(instructions or ""))
         return {"added": public_watch(watch), **extra}
@@ -735,7 +746,10 @@ def build_server(store):
                                "deleted.",
                 "target": {"watch_id": watch_id, "owner": owner, "source": watch["source"]},
             }
-        store.remove(watch_id, owner)
+        try:
+            store.remove(watch_id, owner)
+        except KeyError:
+            raise ValueError("no such watch: %s" % watch_id) from None
         return {"removed": watch_id}
 
     @mcp.tool(name="watch_report", annotations={"title": "Report Processes", "readOnlyHint": False})
@@ -777,6 +791,16 @@ def build_server(store):
         return {"stored": {"node": node, "processes": len(report), "received": received},
                 "checks": store.node_checks(node)}
 
+    tools = sdk.registered_tools(mcp)
+    expected = len(tools)
+    if expected == 0:
+        raise RuntimeError("build_server registered no tools; nothing would be wrapped in refusing()")
+    wrapped = 0
+    for registered in tools.values():
+        registered.fn = sdk.refusing(registered.fn)
+        wrapped += 1
+    if wrapped != expected:
+        raise RuntimeError("build_server wrapped %d of %d registered tools" % (wrapped, expected))
     return mcp
 
 
@@ -855,7 +879,7 @@ def build_http_app(mcp, gate, relay_hash=None):
     log_tool_calls(mcp)
     if config.agent_url():
         add_whisper_routes(mcp, relay_hash)
-    return gate.middleware(mcp.streamable_http_app(), mcp.settings.streamable_http_path)
+    return gate.middleware(sdk.http_app(mcp, transport_security()), sdk.MCP_PATH)
 
 
 def main():
