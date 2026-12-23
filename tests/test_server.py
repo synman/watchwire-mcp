@@ -17,9 +17,8 @@ from contextlib import closing
 import pytest
 import uvicorn
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
-from mcp.server.fastmcp.exceptions import ToolError
 
+import sdk_names
 from watchwire_mcp import availability, config, server
 from watchwire_mcp.store import SOURCES, Store
 
@@ -75,7 +74,7 @@ def free_port():
 
 
 async def call(url, headers, name, args):
-    async with streamablehttp_client(url, headers=headers) as (read, write, _):
+    async with sdk_names.http_client()(url, headers=headers) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             return await session.call_tool(name, args)
@@ -114,15 +113,15 @@ def test_conformity(mcp):
     writes = {"watch_add", "watch_edit", "watch_tick", "watch_remove", "watch_report"}
     for t in tools:
         assert t.annotations.title
-        assert t.annotations.readOnlyHint is (t.name in reads)
+        assert sdk_names.hint(t.annotations, "read_only") is (t.name in reads)
         assert len(t.description) <= 2048
         assert "WHEN to use:" in t.description
         if t.name in writes:
             assert "WRITE GUARD:" in t.description
-        for prop, schema in t.inputSchema["properties"].items():
+        for prop, schema in sdk_names.schema(t)["properties"].items():
             assert "description" in schema, (t.name, prop)
             assert re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", prop)
-    confirmed = {t.name for t in tools if "confirmed" in t.inputSchema["properties"]}
+    confirmed = {t.name for t in tools if "confirmed" in sdk_names.schema(t)["properties"]}
     assert confirmed == writes
 
 
@@ -133,7 +132,7 @@ def test_instructions_say_no_expiry_unless_days_given(mcp):
 
 def test_watch_add_days_description_says_omit_for_no_expiry(mcp):
     tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
-    description = tools["watch_add"].inputSchema["properties"]["days"]["description"]
+    description = sdk_names.schema(tools["watch_add"])["properties"]["days"]["description"]
     assert "Omit for no expiry" in description
     assert "any source including chat" in description
 
@@ -447,7 +446,7 @@ def test_gate_refuses_every_tool_without_bearer(store, mcp):
         ("watch_report", {"node": "node-a", "report": {"nginx": True}, "confirmed": True}),
     ]
     for name, args in calls:
-        with pytest.raises(ToolError) as info:
+        with pytest.raises(sdk_names.ToolError) as info:
             asyncio.run(mcp.call_tool(name, args))
         assert server.AdminTokenGate.REFUSAL in str(info.value)
     assert gate.checks_performed == 6
@@ -589,8 +588,8 @@ def test_log_tool_calls_never_logs_arguments(store, caplog):
 def test_build_server_allowed_hosts_and_stateless(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert mcp.settings.transport_security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]
-    assert mcp.settings.transport_security.enable_dns_rebinding_protection is True
+    assert sdk_names.transport_security(mcp).allowed_hosts == ["watch.example.test", "127.0.0.1:1"]
+    assert sdk_names.transport_security(mcp).enable_dns_rebinding_protection is True
     assert mcp.settings.stateless_http is True
 
 
@@ -666,9 +665,9 @@ def test_limit_200_is_accepted_by_list_and_events(store, mcp):
 def test_build_server_origins_and_version(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert mcp.settings.transport_security.allowed_origins == [
+    assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert mcp._mcp_server.version == "0.1.0"
+    assert sdk_names.server_version(mcp) == "0.1.0"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -1635,17 +1634,17 @@ def test_tool_texts_tell_an_agent_how_to_use_instructions(mcp):
     doc = tools["watch_add"].description
     for words in ("INSTRUCTIONS:", "approve nothing", "watch_edit changes a watch"):
         assert words in doc, words
-    schema = tools["watch_add"].inputSchema["properties"]["instructions"]["description"]
+    schema = sdk_names.schema(tools["watch_add"])["properties"]["instructions"]["description"]
     for words in ("at most %d characters" % server.INSTRUCTIONS_MAX, "Never a credential", "Example:"):
         assert words in schema, words
-    assert "instructions" not in tools["watch_add"].inputSchema["required"]
+    assert "instructions" not in sdk_names.schema(tools["watch_add"])["required"]
     assert "instructions" in tools["watch_list"].description
     assert "INSTRUCTIONS lines" in mcp.instructions and "never approve" in mcp.instructions
 
 
 def test_watch_add_tells_an_agent_about_skip_openings(store, mcp):
     tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
-    target = tools["watch_add"].inputSchema["properties"]["target"]["description"]
+    target = sdk_names.schema(tools["watch_add"])["properties"]["target"]["description"]
     assert "skip_openings" in target and "wakes nobody" in target and "text_chars" in target
     chat = {"id": "19:x@thread.v2", "skip_openings": ["[routing]"]}
     assert add(mcp, source="chat", target=chat)["target"]["target"] == chat

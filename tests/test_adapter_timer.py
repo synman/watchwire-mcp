@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+import sdk_names
 from watchwire_mcp import poller, server
 from watchwire_mcp.adapters import timer
 from watchwire_mcp.store import Store
@@ -264,4 +265,4 @@ def test_the_wake_line_in_the_guide_is_the_real_one():
 
 def test_tick_is_a_write_a_client_can_see(store):
     tools = {t.name: t for t in asyncio.run(server.build_server(store).list_tools())}
-    assert tools["watch_tick"].annotations.readOnlyHint is False
+    assert sdk_names.hint(tools["watch_tick"].annotations, "read_only") is False
