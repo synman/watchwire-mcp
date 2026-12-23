@@ -77,7 +77,7 @@ A source reads through an MCP server, through a command line tool, or by itself.
 | `smoke_pack` | `smoke-mcp` |
 | `venafi_certificate` | `venafi-mcp` |
 
-These servers are not part of this repository. Each adapter calls named tools and reads named fields, so a different server for the same product fits only if it answers the same way. For any other server, use the `mcp` source: it takes the tool name and the field to read from the watch itself.
+Everything else watchwire depends on is listed in the [README](../README.md#dependencies). These servers are not part of this repository. Each adapter calls named tools and reads named fields, so a different server for the same product fits only if it answers the same way. For any other server, use the `mcp` source: it takes the tool name and the field to read from the watch itself.
 
 ## Pusher
 

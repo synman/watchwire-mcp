@@ -330,3 +330,12 @@ def test_the_guide_names_every_source_that_polls_slower_than_a_minute():
             continue
         gap = importlib.import_module("watchwire_mcp.adapters." + source).MIN_POLL
         assert (("`%s`" % source) in step) is (gap > 60 or source in ("azure", "mcp")), (source, gap)
+
+
+def test_the_readme_lists_every_declared_dependency():
+    project = read("pyproject.toml")
+    section = read("README.md").split("\n## Dependencies\n")[1].split("\n## ")[0]
+    lists = re.findall(r"^(?:dependencies|test) = \[(.*)\]$", project, re.M)
+    names = [re.match(r"[\w-]+", item).group() for found in lists for item in re.findall(r'"([^"]+)"', found)]
+    assert len(lists) == 2 and "mcp" in names and "pytest" in names
+    assert [name for name in names if name not in re.findall(r"`([\w-]+)", section)] == []

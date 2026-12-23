@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "One MCP service that polls what agents want to watch and wakes them when it changes"
 requires-python = ">=3.10"
 license = "MIT"
-dependencies = ["mcp>=1.27,<2", "uvicorn", "starlette"]
+dependencies = ["mcp>=1.27,<2", "uvicorn", "starlette", "pydantic>=2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-xdist>=3.5", "pytest-timeout>=2.3", "pyyaml"]

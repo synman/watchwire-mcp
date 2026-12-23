@@ -18,7 +18,7 @@ An AI agent session cannot wait. It stops when its turn ends, so it misses the r
 - Python 3.10 or newer, on Linux or macOS
 - Something that can hand a message to an agent session. For a first try, `examples/wake_receiver.py` stands in for it and prints each wake.
 
-Nothing else is needed to watch processes and web pages. Other sources need the tool or MCP server they read through: see [what each source needs](docs/reference.md#what-each-source-needs-on-the-service-host).
+Nothing else is needed to watch processes and web pages. Other sources need the tool or MCP server they read through: see [what each source needs](docs/reference.md#what-each-source-needs-on-the-service-host). The full list is under [Dependencies](#dependencies).
 
 ## Setup
 
@@ -105,6 +105,34 @@ A `process` check looks for its text in every command line on the machine. If th
 "Reply to close" is for delivery agents that track replies. This one does not, so there is nothing to answer.
 
 When you are done, stop the three programs with Ctrl-C and delete `~/.watchwire-try`.
+
+## Dependencies
+
+Everything watchwire uses that is not in this repository. The first table is all a first run needs.
+
+| Always needed | Used for | Proof |
+|---|---|---|
+| Python 3.10 or newer | the service and the pusher | `pyproject.toml` `requires-python` |
+| `mcp>=1.27,<2` | the MCP server | `pyproject.toml` `dependencies` |
+| `uvicorn`, `starlette` | the HTTP listener | `pyproject.toml` `dependencies` |
+| `pydantic` 2 | tool argument descriptions; `mcp` installs it | `watchwire_mcp/server.py` |
+| a delivery agent | hands each wake to a session; `examples/wake_receiver.py` stands in for a first try | [architecture](docs/architecture.md) |
+
+The store is SQLite, from Python's standard library. No database, queue or cache server is needed. The pusher needs no Python package at all.
+
+| Needed only for | Dependency | Proof |
+|---|---|---|
+| a `github` watch | `gh`, signed in, on the service host | `watchwire_mcp/availability.py` |
+| an `azure` watch | `az`, signed in, on the service host | `watchwire_mcp/adapters/azure.py` |
+| a source that reads through an MCP server | that server: see [what each source needs](docs/reference.md#what-each-source-needs-on-the-service-host) | `watchwire_mcp/availability.py` |
+| a `process` check | `ps`, on the watched node | `pusher/watch_push.py` `PS_ARGS` |
+| a `tmux_session` check | `tmux`, on the watched node | `pusher/watch_push.py` `tmux_session` |
+| the example host probes | Linux with `systemctl` and `journalctl`; `docker` for the container probes | `pusher/probes/host_probes.py` |
+| `deploy/deploy.sh` | `git` and `ssh` where you run it; Linux with the systemd user manager on the service host | `deploy/deploy.sh` |
+| the container image | a container builder; the image brings Python and `gh`, not `az` | `Dockerfile` |
+| the tests | `pytest`, `pytest-xdist`, `pytest-timeout`, `pyyaml` | `pyproject.toml` `test` extra |
+
+Two Python modules are optional and are not on a package index. `vault_secrets` is imported only when no token is given by environment or secret file. `node_whisper` is imported only when `WATCHWIRE_AGENT_URL` is unset. Set the tokens and the agent URL, as the quick start does, and neither is touched (proof: `watchwire_mcp/server.py` `admin_token`; `watchwire_mcp/mcpcall.py` `_bearer`; `watchwire_mcp/wake.py`).
 
 ## Use it from an agent
 
