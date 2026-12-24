@@ -299,11 +299,11 @@ def test_a_stray_reply_and_an_unknown_tool_name_never_reach_the_log(live, debug_
 
 def test_instructions_name_the_skill_only_where_it_is_served(monkeypatch):
     monkeypatch.setattr(sdk, "skills_served", lambda: True)
-    assert "see the watching skill" in server.instructions()
-    assert server.SKILL_FALLBACK in server.instructions()
+    assert server.instructions().endswith(" " + server.SKILL_FALLBACK)
+    assert "Skills: watching (first)" in server.SKILL_FALLBACK
     monkeypatch.setattr(sdk, "skills_served", lambda: False)
     text = server.instructions()
-    assert "skill://" not in text and "watching skill" not in text
+    assert "skill://" not in text and "watching" not in text and "Skills:" not in text
     assert text.endswith("This server serves no skill here; watch_sources gives each source's target keys.")
     assert len(text) <= 2048
 
@@ -407,7 +407,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.4.1"
+    assert sdk_names.server_version(mcp) == "0.5.0"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]

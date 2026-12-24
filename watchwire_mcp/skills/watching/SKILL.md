@@ -7,8 +7,11 @@ description: How to add, change and read watchwire watches, and how to act on th
 
 ## When to load this skill
 
-- Load it before `watch_add` for a process, mcp, azure, chat, http_probe or timer watch.
+- Load it before `watch_add` for a process, chat or timer watch.
 - Load it when a watchwire wake arrives.
+- For an mcp, azure or http_probe watch, load the predicate-watches skill too.
+- For a ticket, pull request, mailbox, topic, run or certificate watch, load the record-watches skill too.
+- For a node's Claude accounts, load the claude-accounts skill too.
 - Call `watch_sources` first. It lists the sources this instance serves.
 - Use a watch instead of polling the source yourself.
 
@@ -53,7 +56,9 @@ Each check has a `name` and a `kind`, plus the fields below. A name is 1 to 64 l
 
 Trap: `json_above` never wakes for a value it cannot read. A missing file, key, null or non-number reads false. Add a `heartbeat_file` check on the same path to catch a missing file.
 
-Paths start with `~/` and hold no `..` segment. `changed` and `json_above` paths hold no `**`, and at most 2 wildcard parts. Secret folders such as `.ssh`, and key or credential files, are refused.
+Paths start with `~/` and hold no `..` segment. `changed` and `json_above` paths hold no `**`, and at most 2 wildcard parts. Secret folders such as `.ssh`, and key or credential files, are refused. `heartbeat_file` and `log_match` read one literal path: a wildcard there never matches.
+
+Trap: a `changed` check wakes once. It then stays false until the pusher restarts and takes a new baseline.
 
 The node needs a pusher that runs these checks. Without one, no stale wake fires. Confirm with the node's owner that the pusher runs.
 
@@ -66,18 +71,6 @@ Preview with `watch_add` and no `confirmed`, then add with `confirmed` true. `wa
 - If the first wakes need no action, the check is wrong. Remove the watch and add a corrected one.
 - Before going live, read `watch_now`, which shows what a watch sees now. Ask what would flip each check in an hour of normal work.
 
-## http_probe watches
-
-- The target holds `url` (http or https, on a host the instance allows) and `when`, an object with `op` and `value`.
-- `op` is one of `eq`, `ne`, `lt`, `gt` or `matches`.
-- Give exactly one of `json_path` or `pattern`. `json_path` is a dot path, and a digit segment indexes a list. `pattern` is a regex. Its group 1 is read if present, else the whole match.
-- Optional `auth` of `basic` works only over https, to the configured host.
-- Any non-2xx answer, timeout, refused connection or redirect counts as unreachable. Redirects are never followed.
-- A good poll followed by a failed one wakes "unreachable". The next 2xx answer wakes "reachable again".
-- "reachable again" says only that the poll got a 2xx answer. It does not check the predicate.
-- The predicate wakes only when its truth changes: "now <op> <value> (value X)", or "no longer <op> <value>". A changed value with the same truth is silent.
-- Polls no faster than every 60 seconds. A regex runs in a child process killed after 2 seconds. A timeout reads as no match.
-
 ## Chat watches
 
 - The target holds `id`, the chat id, and optional keys.
@@ -86,7 +79,9 @@ Preview with `watch_add` and no `confirmed`, then add with `confirmed` true. `wa
 - `skip_openings` is a list of up to 20 plain strings, each 64 characters or fewer. A post that opens with one of them wakes nobody. Matching is case-sensitive, and it is not a pattern.
 - `agent_posts` is false by default. Other agents' posts are then passed over. Agent posts open with a robot emoji, a hyphenated tag such as `[helper-bot]`, or a tag the instance sets.
 - If you post in the chat you watch, name your own tag in `skip_openings`. A tag without a hyphen is not caught otherwise.
-- Posts from the service's own account show as OWN lines in a later wake. They never wake you.
+- The service does not know which posts are yours. Your own post wakes you unless `skip_openings` or the agent rule passes it over.
+- The same text in one chat within 30 minutes wakes once. Text under 6 characters always wakes.
+- One read takes 20 posts. More adds a "CAPPED" line: read the chat itself from that point.
 
 ## Timers
 
@@ -95,6 +90,7 @@ Preview with `watch_add` and no `confirmed`, then add with `confirmed` true. `wa
 - `hold_unanswered` true, with `every`, holds each due tick until you answer with `watch_tick`. After 3 held ticks the timer speaks again.
 - `watch_tick` sets the next tick with `next_in`, at least a minute away. `reason` says why, in 200 characters or fewer. `quiet` true counts a tick that changed nothing.
 - A timer ends after 30 days unless `days` says otherwise. A timer takes no `once`.
+- A step under a minute becomes 60 seconds, and the answer says so.
 - Put the loop's prompt in `instructions`. A session loop dies with its session. A timer does not.
 
 ## Changing a watch
@@ -122,6 +118,7 @@ Process lines:
 
 Other lines:
 
+- "NEW <watch-id> src=<source> :: <line>": a change from any other source. The predicate-watches and record-watches skills list each source's lines.
 - "EXPIRED <watch-id>": the watch's `days` ran out. The watch is closed.
 - "CLOSED <watch-id>": the watch ended. Either it was a `once` watch and this was its first wake, or the record it watched closed.
 - "STOPPED <watch-id>": the service stopped the watch and will not poll it again. The line says why: it failed 3 times, it was rate limited, its source is unknown or its target is unusable. Add the watch again once the cause is fixed.

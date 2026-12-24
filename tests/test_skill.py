@@ -1,4 +1,6 @@
-"""The watching skill: served on mcp 2.x with PyYAML, named by the instructions, and true to the code.
+"""The served skills: served on mcp 2.x with PyYAML, named by the instructions, and true to the code.
+
+Every folder under watchwire_mcp/skills is a skill and is found on disk, so a new one is tested with no edit here.
 
 Each test runs on whichever mcp SDK the interpreter has. Where the two SDKs differ, the test asserts the
 outcome each one really gives; no test is skipped by SDK version.
@@ -22,7 +24,9 @@ from watchwire_mcp import checks, config, sdk, server
 from watchwire_mcp.store import EVENT_CAP, SOURCES, Store
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKILL_PATH = os.path.join(APP_DIR, "watchwire_mcp", "skills", "watching", "SKILL.md")
+SKILLS_DIR = os.path.join(APP_DIR, "watchwire_mcp", "skills")
+SKILL_NAMES = sorted(name for name in os.listdir(SKILLS_DIR) if os.path.isdir(os.path.join(SKILLS_DIR, name)))
+each_skill = pytest.mark.parametrize("name", SKILL_NAMES)
 HOST = "watch.example.test"
 TOKEN = "test-token-" + "3" * 21
 TOKEN_HASH = hashlib.sha256(TOKEN.encode("utf-8")).hexdigest()
@@ -43,13 +47,20 @@ def served_host(monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", HOST)
 
 
-def skill_text():
-    with open(SKILL_PATH, encoding="utf-8") as fh:
+def skill_text(name="watching"):
+    with open(os.path.join(SKILLS_DIR, name, "SKILL.md"), encoding="utf-8") as fh:
         return fh.read()
 
 
+def test_the_skills_on_disk_are_found():
+    assert len(SKILL_NAMES) >= 4 and "watching" in SKILL_NAMES, SKILL_NAMES
+    assert [name for name in SKILL_NAMES if not re.fullmatch(r"[a-z][a-z0-9-]*", name)] == []
+
+
 def serving_source():
-    paths = glob.glob(os.path.join(APP_DIR, "watchwire_mcp", "**", "*.py"), recursive=True)
+    """The server package and the pusher: a skill may name a tool, a key, a check kind or a probe verb."""
+    paths = (glob.glob(os.path.join(APP_DIR, "watchwire_mcp", "**", "*.py"), recursive=True)
+             + glob.glob(os.path.join(APP_DIR, "pusher", "**", "*.py"), recursive=True))
     return "\n".join(open(path, encoding="utf-8").read() for path in paths)
 
 
@@ -67,14 +78,16 @@ def reply(answer):
     return answer.json()
 
 
-def test_the_skill_is_served_on_2x_and_absent_on_1x(store, served_host):
+@each_skill
+def test_the_skill_is_served_on_2x_and_absent_on_1x(store, served_host, name):
+    uri = "skill://%s/SKILL.md" % name
     app = server.build_http_app(server.build_server(store), server.AdminTokenGate(TOKEN_HASH))
     with TestClient(app) as client:
         listed = rpc(client, "resources/list", {})
-        read = rpc(client, "resources/read", {"uri": "skill://watching/SKILL.md"})
+        read = rpc(client, "resources/read", {"uri": uri})
     if sdk.SDK_MAJOR == 2:
-        assert "skill://watching/SKILL.md" in listed.text
-        assert reply(read)["result"]["contents"][0]["text"] == skill_text()
+        assert uri in listed.text
+        assert reply(read)["result"]["contents"][0]["text"] == skill_text(name)
     else:
         assert "skill://" not in listed.text
 
@@ -92,21 +105,25 @@ def test_without_the_skills_extension_the_server_starts_and_says_why(store, capl
     assert sorted(sdk.registered_tools(mcp)) == sorted(sdk.registered_tools(server.build_server(store)))
 
 
-def test_instructions_with_long_hosts_fit_and_name_the_skill(monkeypatch):
+def test_instructions_with_long_hosts_fit_and_name_every_skill(monkeypatch):
     monkeypatch.setattr(config, "HOSTS", LONG_HOSTS)
     text = server.instructions()
     assert len(text) <= 1950, len(text)
     if sdk.SDK_MAJOR == 2:
-        assert "watching" in text and "skill://watching/SKILL.md" in text
-        assert text.endswith(server.SKILL_FALLBACK)
+        assert text.endswith(" " + server.SKILL_FALLBACK)
+        named = re.search(r"Skills: (.*?)\. If a load is refused", server.SKILL_FALLBACK).group(1)
+        assert sorted(part.split(" ")[0] for part in named.split(", ")) == SKILL_NAMES
+        assert named.startswith("watching (first)")
+        assert "read skill://<name>/SKILL.md as a resource" in server.SKILL_FALLBACK
     else:
         assert "skill://" not in text
 
 
-def test_every_backticked_name_and_phrase_exists_in_the_serving_source():
-    tokens = [span for span in re.findall(r"`([^`\n]+)`", skill_text())
+@each_skill
+def test_every_backticked_name_and_phrase_exists_in_the_serving_source(name):
+    tokens = [span for span in re.findall(r"`([^`\n]+)`", skill_text(name))
               if re.fullmatch(r"[a-z][a-z0-9_]*", span) or " " in span]
-    assert len(tokens) >= 25, len(tokens)
+    assert len(tokens) >= (25 if name == "watching" else 8), len(tokens)
     source = serving_source()
     # A whole-name match: a name cut short in the skill must not pass as part of a longer one in the source.
     missing = [token for token in tokens
@@ -120,14 +137,45 @@ def test_every_check_kind_and_source_is_named_in_the_skill():
     assert [source for source in SOURCES if "`%s`" % source not in text] == []
 
 
-def test_the_skill_is_short_and_names_no_private_fact():
-    lines = skill_text().splitlines()
+# The skill that holds each source's target keys and wake lines. watching lists all 19; these go deeper.
+DEEP = {"watching": ("process", "chat", "timer"), "predicate-watches": ("mcp", "azure", "http_probe")}
+
+
+def test_every_source_has_a_skill_that_holds_its_target_and_wakes():
+    """A source with no section of its own in any skill is a gap: the three named skills cover six, the
+    record skill must head a section for each of the rest."""
+    covered = [source for sources in DEEP.values() for source in sources]
+    for name, sources in DEEP.items():
+        heads = re.findall(r"^## (.+)$", skill_text(name), re.M)
+        assert [s for s in sources if not any(s in head.lower() for head in heads)] == [], (name, heads)
+    record_heads = re.findall(r"^## ([a-z_]+)$", skill_text("record-watches"), re.M)
+    assert sorted(record_heads + covered) == sorted(SOURCES)
+
+
+@each_skill
+def test_the_skill_is_short_and_names_no_private_fact(name):
+    lines = skill_text(name).splitlines()
     assert len(lines) <= 150, len(lines)
-    assert lines[0] == "---" and "name: watching" in lines[1:4]
+    assert lines[0] == "---" and "name: %s" % name in lines[1:4] and lines[3] == "---"
+    described = [line for line in lines[1:3] if line.startswith("description: ")]
+    assert len(described) == 1 and 40 <= len(described[0]) <= 300, described
+    assert "Load " in described[0], "the description says when to load the skill"
     for line in lines:
         assert "/Users/" not in line and "10." not in line, line
         for host in re.findall(r"@([A-Za-z0-9][A-Za-z0-9.-]*)", line):
             assert host in PLACEHOLDER_HOSTS, line
+
+
+def test_the_target_description_names_the_skill_that_holds_each_source(store):
+    tools = {t.name: t for t in asyncio.run(server.build_server(store).list_tools())}
+    text = sdk_names.schema(tools["watch_add"])["properties"]["target"]["description"]
+    assert len(text) <= 2048, len(text)
+    assert set(re.findall(r"see the ([a-z-]+) skill", text)) <= set(SKILL_NAMES)
+    wanted = {"process": "watching", "chat": "watching", "timer": "watching", "mcp": "predicate-watches",
+              "azure": "predicate-watches", "github": "record-watches"}
+    for source, skill in wanted.items():
+        found = re.search(r"An? %s target is \{.*?; see the ([a-z-]+) skill" % source, text)
+        assert found and found.group(1) == skill, (source, found and found.group(1))
 
 
 def test_package_data_covers_every_skill_file():
@@ -138,7 +186,7 @@ def test_package_data_covers_every_skill_file():
     package = os.path.join(APP_DIR, "watchwire_mcp")
     files = [os.path.relpath(path, package) for path in
              glob.glob(os.path.join(package, "skills", "**", "*"), recursive=True) if os.path.isfile(path)]
-    assert "skills/watching/SKILL.md" in files
+    assert [name for name in SKILL_NAMES if "skills/%s/SKILL.md" % name not in files] == []
     assert [name for name in files if not any(fnmatch.fnmatch(name, pattern) for pattern in patterns)] == []
 
 
@@ -160,7 +208,8 @@ def test_the_wheel_ships_the_skill(tmp_path):
     wheels = glob.glob(os.path.join(str(out), "watchwire_mcp-*.whl"))
     assert len(wheels) == 1
     with zipfile.ZipFile(wheels[0]) as archive:
-        assert "watchwire_mcp/skills/watching/SKILL.md" in archive.namelist()
+        shipped = archive.namelist()
+        assert [name for name in SKILL_NAMES if "watchwire_mcp/skills/%s/SKILL.md" % name not in shipped] == []
 
 
 def test_no_tool_text_or_instruction_points_at_a_repo_doc(store):

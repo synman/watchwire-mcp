@@ -1,0 +1,106 @@
+---
+name: claude-accounts
+description: How to watch the Claude accounts a node rotates with claude-swap, and how to act on those wakes. Load before adding an account watch and when one wakes you.
+---
+
+# Watching Claude accounts
+
+## When to load this skill
+
+- Load it before you add a watch on a node's Claude accounts.
+- Load it when a wake names one of the account checks below.
+- The watching skill holds the process watch rules and the rules for every wake.
+- It covers a node that runs claude-swap, the "cswap" account switcher. Its engine moves the node from one account to the next as each fills.
+
+## Rules that hold every time
+
+- The engine alone switches accounts. A watch reads. It never switches.
+- Never switch on a clock. The engine polls an account about a minute after its window resets, then goes back by itself.
+- A hand switch is the operator's call. Ask for it only when the engine is down.
+- Read accounts one way: "cswap list --json". It is a documented answer and holds no token.
+- Never read the switcher's account list file or its credentials folder. Never run its add, login or export commands.
+- Never run the switcher's own service status or service install command. It can raise an admin password box on the operator's screen. Read the engine's state from the system's service manager.
+- Name an account by its number. Put no email and no organisation name in a check name, in `instructions` or in a reply.
+
+## What to watch
+
+One `process` watch on the node holds every check. Two kinds watch the engine. The `probe` kind watches the accounts.
+
+| Wake you want | Check |
+|---|---|
+| The engine died | `process`, with `match` set to the engine's command line |
+| The engine stopped polling | `heartbeat_file` on the usage cache file the engine rewrites at each poll |
+| The node left its main account | a `probe` that runs on-account |
+| The main account has room again and the engine has not gone back | a `probe` that runs return-on-time |
+| No account has room | a `probe` that runs `capacity` |
+| A login is about to end, or usage cannot be read | a `probe` that runs `healthy` |
+| The account in use will run out before its weekly reset | a `probe` that runs will-last |
+
+Pick only the wakes you will act on. A node that leaves its main account at the line is the engine working.
+
+## The account probes
+
+The script is `pusher/probes/account_probes.py`. It needs only Python. Each run makes one "cswap list --json" read and prints one reason line. That line names accounts by number only.
+
+- on-account N: healthy while account N is the active one.
+- return-on-time N MINUTES STATE_PATH: unhealthy once account N has read ready for over MINUTES and is still not active. It keeps one small stamp file at STATE_PATH.
+- `capacity`: healthy while at least one account with fresh usage is ready.
+- `healthy` DAYS: unhealthy when an account's usage status is not ok, or a login ends within DAYS.
+- will-last, with an optional window name: unhealthy when the active account's weekly window is set to run out before it resets. With a name, it reads that per-model window instead.
+
+Ready means the usage status is ok and every window the engine counts is under its line. The windows are the 5 hour one, the weekly one, and each per-model weekly window the engine's model setting names.
+
+The probes read the lines and the model setting from the engine's own settings. Four options override them:
+
+- "--line" sets the 5 hour line. "--weekly-line" sets the line for every weekly window.
+- "--models" names the per-model windows to count. Give "all" for every one.
+- "--max-age" sets how old a usage reading may be, in seconds. The default is 1800.
+
+Exit 0 is healthy. Exit 1 is unhealthy. Exit 2 is a failed read or a bad argument.
+
+## Set it up
+
+1. On the node, add each probe to the `probes` map in the pusher config. Each entry is a name and an argv. The program is an absolute path.
+2. Restart the pusher. It reads its config only at start.
+3. Run each argv by hand once. Read the exit code and the reason line.
+4. Preview the watch with `watch_add` and no `confirmed`. Then add it with `confirmed` true.
+5. Say in `instructions` what the owner should read first.
+
+A `probes` entry, with made-up paths:
+
+```json
+{"accounts-return": ["/usr/bin/python3", "/opt/watchwire-mcp/pusher/probes/account_probes.py",
+                     "return-on-time", "2", "5", "/var/tmp/accounts-return.json"]}
+```
+
+A watch target for it:
+
+```json
+{"node": "node-a", "checks": [
+  {"name": "accounts-engine", "kind": "process", "match": "the engine's command line"},
+  {"name": "accounts-return", "kind": "probe", "probe": "accounts-return"}]}
+```
+
+Give return-on-time 5 minutes or more. The engine rests between switches, and a shorter wait wakes you for that rest.
+
+## When a wake arrives
+
+A probe check wakes with "Process <check> down on <node>", and later "Process <check> up again on <node>". Run the argv by hand before anything else. Exit 2 means the read failed: fix the read, not the accounts.
+
+- on-account down: the node is on another account. That is normal while the main one is full.
+- return-on-time down: the main account has room and the node is not on it. Read the reason line, then the engine's log. Tell the operator what you read. Do not switch.
+- `capacity` down: every account is at its line. Tell a person. No agent can add room.
+- `healthy` down: the reason line names the account number. A login that is ending needs the operator to sign in again.
+- will-last down: the account in use will not reach its reset. Tell the operator before the work stops.
+- The engine's `process` check down: the engine is not running. This is the one case where a hand switch may be asked for.
+- "Node <node> report stale": the pusher or the node is down, so every account check is blind.
+
+## Traps
+
+- A failed read and an unhealthy probe both show false. Only a hand run tells them apart.
+- Ready means under the line. The engine may still hold: it rests after a switch, and it will not move for a small gain. That hold is not a fault.
+- An account with its own switch-away point is still judged against the global line. Pass "--line" in that probe's argv to match it.
+- A window that has reset has no row at all. The probes read a missing row as ready.
+- A probe must end within the pusher's run limit, or it reads false. These probes take under a second.
+- A wake reaches only the watch's owner. An owner on the same node may have no account left to run on. Own the `capacity` watch from a session on another node, or name a person in `instructions`.
+- The stamp file for return-on-time holds one time and nothing else. Delete it only to start the wait again.

@@ -127,7 +127,7 @@ The store is SQLite, from Python's standard library. No database, queue or cache
 | a source that reads through an MCP server | that server: see [what each source needs](docs/reference.md#what-each-source-needs-on-the-service-host) | `watchwire_mcp/availability.py` |
 | a `process` check | `ps`, on the watched node | `pusher/watch_push.py` `PS_ARGS` |
 | a `tmux_session` check | `tmux`, on the watched node | `pusher/watch_push.py` `tmux_session` |
-| the served `watching` skill, mcp 2.x only | `pyyaml`, which the mcp skills extension imports | `watchwire_mcp/sdk.py` `skills_extension` |
+| the four served skills, mcp 2.x only | `pyyaml`, which the mcp skills extension imports | `watchwire_mcp/sdk.py` `skills_extension` |
 | the example host probes | Linux with `systemctl` and `journalctl`; `docker` for the container probes | `pusher/probes/host_probes.py` |
 | the account probes | Python 3.10 or newer and the `cswap` command of claude-swap, on the watched node | `pusher/probes/account_probes.py` |
 | `deploy/deploy.sh` | `git` and `ssh` where you run it; Linux with the systemd user manager on the service host | `deploy/deploy.sh` |
@@ -180,7 +180,7 @@ To reach a real session, replace the example receiver with something that hands 
 | a knowledge topic is written or edited | `kb` |
 | a pipeline, CDN activation, smoke run or certificate changes state | `aem_pipeline`, `akamai_activation`, `smoke_pack`, `venafi_certificate` |
 
-All 19, with every key they take: [reference](docs/reference.md#sources).
+All 19, with every key they take: [reference](docs/reference.md#sources). On mcp 2.x the server also serves four skills that walk an agent through them: [served skills](docs/reference.md#served-skills).
 
 ## Logging
 

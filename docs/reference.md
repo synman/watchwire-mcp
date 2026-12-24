@@ -35,6 +35,19 @@ Every call needs the admin bearer. A tool call without it gets HTTP 403 with no 
 
 A request with no valid bearer may send at most 1 MiB, and its body must be whole within 30 seconds. Past the size it gets HTTP 413, and a stated length over the limit is refused before a byte is read. All such bodies together may hold at most 8 MiB at one moment, over every connection, and a request past that gets HTTP 503 with `Retry-After: 5`. Past the time it gets HTTP 408 and the connection is closed. On any other path or method a request with no valid bearer is under the same three bounds and gets the same three answers, 413, 503 and 408, from this layer and not from the path's own handler. That covers `/whisper/deliver`, whose relay bearer is not the admin bearer. The reply is bounded too, so a caller that never reads cannot hold its share of the 8 MiB: on `/mcp` the reply must be fully sent within 30 seconds of the body being whole, and on any other path the body and the reply together get 60 seconds. Past that the request is cut off and its share is given back. A cut before any reply started gets HTTP 504, and a reply already started is dropped (proof: `tests/test_gate_body.py`; the values are `TOKENLESS_MAX_BODY`, `TOKENLESS_MAX_HELD`, `TOKENLESS_BODY_SECONDS` and `TOKENLESS_REPLY_SECONDS` in `watchwire_mcp/server.py`).
 
+## Served skills
+
+On mcp 2.x with `pyyaml` installed, the server serves each folder under `watchwire_mcp/skills/` as a skill. A skill is a short procedure an agent loads before it acts; each is one `SKILL.md` of at most 150 lines. The server instructions name all four, and the `target` description of `watch_add` names the one for each source. On mcp 1.x no skill is served, and the instructions say so (proof: `tests/test_skill.py`, which finds the folders on disk, reads each skill back from a running server and checks every name a skill quotes against the code).
+
+| Skill | Load it for |
+|---|---|
+| `watching` | choosing a source, a `process`, `chat` or `timer` watch, changing a watch, and the rules for every wake |
+| `predicate-watches` | an `mcp`, `azure` or `http_probe` watch: a read on a schedule and a predicate over the answer |
+| `record-watches` | the other 13 sources: each one's target keys, wake lines and traps |
+| `claude-accounts` | a node that rotates Claude accounts with claude-swap: the [account probes](operators-guide.md#account-probes) and what each wake means |
+
+A client that cannot load a skill reads it as the resource `skill://<name>/SKILL.md`. A new skill is a new folder with a `SKILL.md`; name it in `SKILL_FALLBACK` in `watchwire_mcp/server.py`, which the suite checks against the folders.
+
 ## Sources
 
 The 19 watch sources and their target keys (`watch_sources` returns the same list):

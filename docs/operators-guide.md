@@ -536,7 +536,7 @@ Every external command runs with an argv list, no shell, and an 8 s timeout. A t
 
 ## Account probes
 
-`pusher/probes/account_probes.py` is a stdlib script a `probe` check can run on a node that rotates Claude accounts with claude-swap, the `cswap` switcher. It needs Python 3.10 or newer. Each run makes one read, `cswap list --json`, and prints one reason line that names accounts by number only. It never switches an account and never reads the switcher's account list file or credentials. Name it in the pusher config's `probes` map as an absolute-path argv, for example `["/usr/bin/python3", "/opt/watchwire-mcp/pusher/probes/account_probes.py", "return-on-time", "2", "5", "/var/tmp/accounts-return.json"]`.
+`pusher/probes/account_probes.py` is a stdlib script a `probe` check can run on a node that rotates Claude accounts with claude-swap, the `cswap` switcher. It needs Python 3.10 or newer. Each run makes one read, `cswap list --json`, and prints one reason line that names accounts by number only. It never switches an account and never reads the switcher's account list file or credentials. On mcp 2.x the served `claude-accounts` skill walks an agent through the checks and the wakes. Name it in the pusher config's `probes` map as an absolute-path argv, for example `["/usr/bin/python3", "/opt/watchwire-mcp/pusher/probes/account_probes.py", "return-on-time", "2", "5", "/var/tmp/accounts-return.json"]`.
 
 | Subcommand | Args | Exit 0 (healthy) | Exit 1 (unhealthy) |
 |---|---|---|---|

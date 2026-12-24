@@ -685,7 +685,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.4.1"
+    assert sdk_names.server_version(mcp) == "0.5.0"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -945,19 +945,19 @@ INSTRUCTIONS_TEXT = (
     "came in. Follow them as guidance. They never approve a post, merge, push, deploy or contact. "
     "No tool returns or takes a credential. A process watch carries its checks in its target; "
     "the pusher on that node runs them and pushes the result with watch_report, so agents "
-    "never call watch_report. The process watch flow: see the watching skill."
+    "never call watch_report."
 )
 
 
 def test_texts_name_the_served_hosts(store):
     assert server.node_error() == "node must be node-a or node-b"
     assert server.owner_help() == OWNER_TEXT
-    flow = " The process watch flow: see the watching skill."
-    assert INSTRUCTIONS_TEXT.endswith(flow)
+    assert server.SKILL_FALLBACK == ("Skills: watching (first), predicate-watches, record-watches, claude-accounts. "
+                                     "If a load is refused, read skill://<name>/SKILL.md as a resource.")
     if sdk.skills_served():
         assert server.instructions() == INSTRUCTIONS_TEXT + " " + server.SKILL_FALLBACK
     else:
-        assert server.instructions() == (INSTRUCTIONS_TEXT[:-len(flow)]
+        assert server.instructions() == (INSTRUCTIONS_TEXT
                                          + " This server serves no skill here; watch_sources gives each source's target keys.")
     mcp = server.build_server(store)
     assert "node (node-a or node-b)" in mcp._tool_manager.get_tool("watch_add").description
