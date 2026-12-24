@@ -48,7 +48,7 @@ Every account probe on a node shares one reading. The first run of a cycle makes
 - `ready` N: healthy while account N is enabled, has fresh usage and is ready, whichever account is active. A disabled account reads unhealthy, and its reason line says it is disabled.
 - return-on-time N MINUTES STATE_PATH: unhealthy once account N has read ready for over MINUTES and is still not active. It keeps one small stamp file at STATE_PATH. A disabled account N reads healthy: the engine never returns to it.
 - `capacity`: healthy while at least one enabled account with fresh usage is ready. A disabled account is never counted as room.
-- `healthy` DAYS: unhealthy when an enabled account's usage status is not ok, or its login ends within DAYS. A disabled account is not judged until it is enabled again.
+- `healthy` DAYS: unhealthy when an enabled account's usage status is not ok, or its login ends within DAYS, or no account is enabled. A disabled account is not judged until it is enabled again.
 - will-last, with an optional window name: unhealthy when the active account's weekly window is set to run out before it resets. With a name, it reads that per-model window instead.
 
 Ready means the usage status is ok and every window the engine counts is under its line. The windows are the 5 hour one, the weekly one, and each per-model weekly window the engine's model setting names. An account the switcher holds out of rotation is disabled. The engine skips it, so the probes never read it as ready.
@@ -63,9 +63,9 @@ Three more options shape the read itself:
 
 - "--cache" names the shared file. The default is "~/.cache/watchwire-push/accounts.json". Every probe on the node must use the same one.
 - "--cache-age" sets how long a reading is shared, in seconds. The default is 45. Keep it under the pusher's interval. 0 reads `cswap` on every run.
-- "--failed-read-ok" turns a failed read into exit 0, and the reason line ends "not judged". Use it on return-on-time, so that check wakes only for its own finding. Keep a `healthy` or `capacity` check on the same node without it, or a dead switcher wakes nobody.
+- "--failed-read-ok" covers one failure: the switcher gave no reading. The probe then exits 3, the reason line ends "not judged", and the check keeps its last value. Use it on return-on-time, so that check wakes only for its own finding. An account that is not listed, stale usage and a stamp that cannot be written still exit 2. Keep a `capacity` check on the same node without it, or a dead switcher wakes nobody. `healthy` reads no setting, so it is not that guard.
 
-Exit 0 is healthy. Exit 1 is unhealthy. Exit 2 is a failed read or a bad argument.
+Exit 0 is healthy. Exit 1 is unhealthy. Exit 2 is a failed read or a bad argument. Exit 3 is not judged.
 
 ## One view of every node
 
@@ -88,7 +88,7 @@ A `probes` entry, with made-up paths:
 
 ```json
 {"accounts-return": ["/usr/bin/python3", "/opt/watchwire-mcp/pusher/probes/account_probes.py",
-                     "return-on-time", "2", "5", "/var/tmp/accounts-return.json"]}
+                     "return-on-time", "2", "5", "/home/pusher/.cache/watchwire-push/accounts-return.json"]}
 ```
 
 A watch target for it:
@@ -99,7 +99,7 @@ A watch target for it:
   {"name": "accounts-return", "kind": "probe", "probe": "accounts-return"}]}
 ```
 
-Give return-on-time 5 minutes or more. The engine rests between switches, and a shorter wait wakes you for that rest.
+Give return-on-time 5 minutes or more. The engine rests between switches, and a shorter wait wakes you for that rest. Keep its stamp file in a folder only the pusher's user can write, never a shared one.
 
 ## When a wake arrives
 
@@ -107,7 +107,7 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 
 - on-account down: the node is on another account. That is normal while the main one is full.
 - return-on-time down: the main account has room and the node is not on it. Read the reason line, then the engine's log. Tell the operator what you read. Do not switch.
-- `capacity` down: the reason line reads "no enabled account is ready". Every enabled account is at its line. Tell the operator. No agent can add room.
+- `capacity` down: the reason line reads "no enabled account is ready". Each enabled account is at a line or has a usage status that is not ok, or none is enabled. Tell the operator. No agent can add room.
 - `healthy` down: the reason line names the account number. A login that is ending needs the operator to sign in again.
 - will-last down: the account in use will not reach its reset. Tell the operator before the work stops.
 - The engine's `process` check down: the engine is not running. This is the one case where a hand switch may be asked for.
@@ -115,11 +115,12 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 
 ## Traps
 
-- A failed read is not a down. While a probe exits 2 the pusher holds the check at its last value, and shows false only after 5 unread cycles in a row. A hand run tells a failed read from an unhealthy probe.
+- A failed read is not a down. While a probe exits 2 the pusher holds the check at its last value, and shows false only after 5 unread cycles in a row. So a dead switcher wakes you about 5 cycles later than a real finding. Exit 3 is held with no limit, so a check that was down stays down through it. A hand run tells a failed read from an unhealthy probe.
 - Ready means under the line. The engine may still hold: it rests after a switch, and it will not move for a small gain. That hold is not a fault.
 - A disabled account never has room, however low its usage reads. Run "cswap list --json" by hand to see which rows say disabled.
 - A window that has reset has no row at all. The probes read a missing row as ready.
-- A probe must end within the pusher's run limit of 10 seconds, or that cycle is unread. The script gives one whole reading 8 seconds and then reports a failed read, so a slow switcher shows as exit 2 on a hand run.
+- A probe must end within the pusher's run limit of 10 seconds, or that cycle is unread. The script gives one whole reading 8 seconds, the wait for another probe's reading included, and then reports a failed read, so a slow switcher shows as exit 2 on a hand run.
 - Many probes do not mean many reads, but many nodes do. Each node's probes start the switcher four times a cycle. Add account checks you will act on, not every one you can.
 - A wake reaches only the watch's owner. An owner on the same node may have no account left to run on. Own the `capacity` watch from a session on another node, or say in `instructions` that the operator must be told.
 - The stamp file for return-on-time holds one time and nothing else. Delete it only to start the wait again.
+- The reading is shared for 45 seconds. A hand run just after a switch can still name the old account. Wait a minute, or add "--cache-age 0" to the hand run.

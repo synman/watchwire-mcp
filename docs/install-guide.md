@@ -100,7 +100,7 @@ Refusals you may meet:
    python3 pusher/watch_push.py --config ~/.config/watchwire-push/pusher.json --once --dry-run --checks pusher/checks.example.json
    ```
 
-   **Success signal:** one line per check, `name true`, `name false` or `name unread`, and exit code 0. The values depend on the node: a `false` line means that session or file is not there, not that the dry run failed.
+   **Success signal:** one line per check, `name true`, `name false`, `name unread` or `name held`, and exit code 0. `held` is a probe that exited 3. The values depend on the node: a `false` line means that session or file is not there, not that the dry run failed.
 
 4. Without `WATCHWIRE_ADMIN_TOKEN` in the pusher's environment, confirm the vault setting. The setting `default_entry` must name the entry that holds the `mcp-admin-token` value (see Prerequisites). Do not paste the value into an agent session.
 5. Write the launchd plist. Copy `pusher/watchwire-push.plist.example` to `~/Library/LaunchAgents/<label>.plist` and replace every placeholder:
@@ -142,7 +142,7 @@ echo $sha > ~/watchwire-push-app-$sha/.deployed-sha
 Upgrading the pusher this way never stops the service.
 
 1. Write the config outside the app directory, such as `~/.config/watchwire-push/pusher.json`, with the keys from the macOS steps. On the service host itself, set `url` to the service's own loopback, `http://127.0.0.1:<port>/mcp`, since some hosts cannot reach their own public address. Put the node's probes in `probes`, each an argv whose program is an absolute path. Set `check_cache`, such as `~/.local/state/watchwire-push/checks.json`, so a reboot runs the checks from the first cycle.
-2. Run the dry run, as in the macOS steps. Each line reads `name true`, `name false` or `name unread`.
+2. Run the dry run, as in the macOS steps. Each line reads `name true`, `name false`, `name unread` or `name held`.
 3. Copy `pusher/watchwire-push.service.example` to `~/.config/systemd/user/watchwire-push.service`. Replace every placeholder: `<python-path>`, `<script-path>` (the absolute path to `pusher/watch_push.py`), `<config-path>` and `<log-path>`.
    With no vault, give the pusher the service's admin token: write the line `WATCHWIRE_ADMIN_TOKEN=<token>` to a file of its own with mode 600, such as `~/.config/watchwire-push/env`, and add `EnvironmentFile=%h/.config/watchwire-push/env` under `[Service]`.
 4. Run `systemctl --user daemon-reload`, then `systemctl --user enable --now watchwire-push.service`. Run `loginctl enable-linger` once, so systemd starts your user units at boot and not only when you log in.

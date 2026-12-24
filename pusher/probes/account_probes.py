@@ -10,11 +10,12 @@ Usage: python3 pusher/probes/account_probes.py SUBCOMMAND [ARGS] [--cswap PATH] 
   return-on-time N MINUTES STATE_PATH   healthy unless account N stayed ready and unactivated over MINUTES
   capacity                              healthy when at least one enabled, fresh account is ready
   healthy DAYS                          unhealthy when an enabled account's usage status is not ok or its login
-                                        expires within DAYS
+                                        expires within DAYS, or when no account is enabled
   will-last [SCOPED_NAME]               unhealthy when the active account's weekly (or named scoped) window
                                         will not last to its reset
 
-Exit: 0 healthy, 1 unhealthy, 2 usage error or failed read; one reason line on stdout, accounts named by number.
+Exit: 0 healthy, 1 unhealthy, 2 usage error or failed read, 3 not judged (only with --failed-read-ok); one
+reason line on stdout, accounts named by number.
 An account the switcher holds out of rotation (its row says "disabled") is never ready and never counted.
 --line defaults to the account's own threshold when its row carries one, else to autoswitch.threshold.
 --weekly-line defaults to autoswitch.weeklyThreshold, and to the 5 hour line when that is unset. --models names
@@ -25,12 +26,18 @@ Every probe on a node shares one reading. The first run makes it, one `cswap lis
 `cswap config get`, inside 8 seconds in all, and keeps it without names in a mode 600 file at --cache (default
 ~/.cache/watchwire-push/accounts.json). Runs in the next --cache-age seconds (default 45) read that file and
 start no cswap. A failed reading is kept the same way, so one bad read costs one attempt, not one per probe.
---cache-age 0 reads cswap on every run and writes no file. --failed-read-ok turns a failed read into exit 0
-with "not judged" on the reason line, for a check that should wake only on its own finding.
+--cache-age 0 reads cswap on every run and writes no file. A reading is kept for the switcher that made it, so
+a run that names another --cswap never serves or spoils it.
+
+--failed-read-ok is for a check that should wake only on its own finding. With it, a run that got no reading
+from the switcher (cswap did not run, ran out of time, exited nonzero or answered something unreadable) exits 3
+with "not judged" on the reason line, and the pusher keeps the check's last verdict. Every other failure still
+exits 2: an account that is not listed, stale usage, a stamp or cache that cannot be written.
 """
 
 import datetime
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -44,7 +51,8 @@ DEFAULT_MAX_AGE = 1800
 DEFAULT_CACHE_AGE = 45
 SETTINGS = {"threshold": "autoswitch.threshold", "weekly": "autoswitch.weeklyThreshold", "model": "autoswitch.model"}
 KEPT = ("number", "disabled", "threshold", "usageStatus", "usageAgeSeconds", "usage", "loginExpiresAt")
-HEALTHY, UNHEALTHY, FAILED = 0, 1, 2
+LOCK_POLL = 0.05  # seconds between tries for the cache lock
+HEALTHY, UNHEALTHY, FAILED, NOT_JUDGED = 0, 1, 2, 3
 UTC = datetime.timezone.utc
 ARG_COUNTS = {"on-account": (1, 1), "ready": (1, 1), "return-on-time": (3, 3), "capacity": (0, 0),
               "healthy": (1, 1), "will-last": (0, 1)}
@@ -58,7 +66,11 @@ class UsageError(Exception):
 
 
 class ReadFailed(Exception):
-    pass
+    """The probe has no verdict: exit 2."""
+
+
+class NoReading(ReadFailed):
+    """The switcher gave no usable reading. This is the one failure --failed-read-ok covers."""
 
 
 def _is_num(value):
@@ -106,11 +118,11 @@ def _run(run, argv, deadline):
     try:
         proc = run(argv, capture_output=True, text=True, timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired as exc:
-        raise ReadFailed("read failed: cswap timed out") from exc
+        raise NoReading("read failed: cswap timed out") from exc
     except OSError as exc:
-        raise ReadFailed("read failed: cswap did not run") from exc
+        raise NoReading("read failed: cswap did not run") from exc
     if proc.returncode != 0:
-        raise ReadFailed(f"read failed: cswap exited {proc.returncode}")
+        raise NoReading(f"read failed: cswap exited {proc.returncode}")
     return proc.stdout
 
 
@@ -118,29 +130,29 @@ def _list(run, cswap, deadline):
     try:
         data = json.loads(_run(run, [cswap, "list", "--json"], deadline))
     except ValueError as exc:
-        raise ReadFailed("read failed: output is not JSON") from exc
+        raise NoReading("read failed: output is not JSON") from exc
     if not isinstance(data, dict) or not _is_num(data.get("schemaVersion")) or data["schemaVersion"] != 1:
-        raise ReadFailed("read failed: not a schemaVersion 1 answer")
+        raise NoReading("read failed: not a schemaVersion 1 answer")
     if not isinstance(data.get("accounts"), list):
-        raise ReadFailed("read failed: accounts is not a list")
+        raise NoReading("read failed: accounts is not a list")
     if not data["accounts"]:
         # No verb can judge an empty list, and one that only looks for a fault would call it healthy.
-        raise ReadFailed("read failed: no accounts listed")
+        raise NoReading("read failed: no accounts listed")
     for account in data["accounts"]:
         if not isinstance(account, dict):
-            raise ReadFailed("read failed: an account is not an object")
+            raise NoReading("read failed: an account is not an object")
         if not isinstance(account.get("disabled", False), bool):
-            raise ReadFailed("read failed: disabled is not true or false")
+            raise NoReading("read failed: disabled is not true or false")
         if "threshold" in account and not _is_num(account["threshold"]):
-            raise ReadFailed("read failed: an account threshold is not a number")
+            raise NoReading("read failed: an account threshold is not a number")
         usage = account.get("usage")
         if isinstance(usage, dict):
             scoped = usage.get("scoped") or []
             if not isinstance(scoped, list):
-                raise ReadFailed("read failed: scoped is not a list")
+                raise NoReading("read failed: scoped is not a list")
             rows = [row for row in (usage.get("fiveHour"), usage.get("sevenDay")) if row is not None]
             if any(not isinstance(row, dict) or not _is_num(row.get("pct")) for row in rows + scoped):
-                raise ReadFailed("read failed: a usage row has no numeric pct")
+                raise NoReading("read failed: a usage row has no numeric pct")
     return data
 
 
@@ -148,31 +160,35 @@ def _active(data):
     value = data.get("activeAccountNumber")
     if value is None or _is_num(value):
         return value
-    raise ReadFailed("read failed: activeAccountNumber is not a number")
+    raise NoReading("read failed: activeAccountNumber is not a number")
 
 
-def _read(run, cswap):
+def _read(run, cswap, deadline):
     """One fresh reading: the active number, each account without its names, and each setting's text, or None
-    for a setting whose read failed. Every cswap call shares one BUDGET."""
-    deadline = time.monotonic() + BUDGET
+    for a setting whose read failed. Every cswap call ends by the one deadline."""
     data = _list(run, cswap, deadline)
     reading = {"active": _active(data), "settings": {},
                "accounts": [{key: account[key] for key in KEPT if key in account} for account in data["accounts"]]}
     for name, key in SETTINGS.items():
         try:
             reading["settings"][name] = _run(run, [cswap, "config", "get", key], deadline)
-        except ReadFailed:
+        except NoReading:
             reading["settings"][name] = None
     return reading
 
 
-def _cached(path):
+def _source(cswap):
+    """What ties a kept reading to the switcher that made it, with no path or name in the file."""
+    return hashlib.sha256(cswap.encode()).hexdigest()[:16]
+
+
+def _cached(path, source):
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or not _is_num(data.get("at")):
+    if not isinstance(data, dict) or not _is_num(data.get("at")) or data.get("source") != source:
         return None
     if isinstance(data.get("failed"), str):
         return data
@@ -184,32 +200,60 @@ def _cached(path):
 
 def _reading(run, cswap, clock, path, cache_age):
     """The reading every probe judges: a fresh one when cache_age is 0, else the cached one while it is young.
-    One lock lets a single run refresh it while the others wait, and a failed reading is cached like a good one."""
+    One lock lets a single run refresh it while the others wait, and a failed reading is cached like a good one.
+    The wait for the lock and the reading share one BUDGET, so a run that waited never starts a full reading late."""
+    deadline = time.monotonic() + BUDGET
     if not cache_age:
-        return _read(run, cswap)
+        return _read(run, cswap, deadline)
+    source = _source(cswap)
     try:
-        os.makedirs(os.path.dirname(os.path.abspath(path)), mode=0o700, exist_ok=True)
+        _private_folder(path)
         lock = os.open(f"{path}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
     except OSError as exc:
         raise ReadFailed("read failed: cannot open the cache lock") from exc
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        _take(lock, deadline)
         now = clock()
-        reading = _cached(path)
+        reading = _cached(path, source)
         if reading is None or not 0 <= now - reading["at"] <= cache_age:
             try:
-                reading = dict(_read(run, cswap), at=now)
-            except ReadFailed as exc:
-                reading = {"at": now, "failed": str(exc)}
+                reading = dict(_read(run, cswap, deadline), at=now, source=source)
+            except NoReading as exc:
+                reading = {"at": now, "source": source, "failed": str(exc)}
             _write_json(path, reading, "cache")
     finally:
         os.close(lock)
     if "failed" in reading:
-        raise ReadFailed(reading["failed"])
+        raise NoReading(reading["failed"])
     for account in reading["accounts"]:
         if _is_num(account.get("usageAgeSeconds")):
             account["usageAgeSeconds"] += now - reading["at"]
     return reading
+
+
+def _take(lock, deadline):
+    """Hold the cache lock, or fail by the deadline. The lock is asked for without blocking, so the wait is
+    counted against the reading's budget and a refusal from the operating system is a failed read, not a crash."""
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise NoReading("read failed: the shared reading was not ready in time") from None
+            time.sleep(LOCK_POLL)
+        except OSError as exc:
+            raise ReadFailed("read failed: cannot take the cache lock") from exc
+
+
+def _private_folder(path):
+    """Make the folder of path, for this user alone. A folder that is already there is closed to others
+    too, unless it is the home folder or another user's: those are not the probe's to change."""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    home = os.path.expanduser("~")
+    if os.stat(folder).st_uid == os.getuid() and not (os.path.exists(home) and os.path.samefile(folder, home)):
+        os.chmod(folder, 0o700)
 
 
 def _find(accounts, number):
@@ -250,9 +294,9 @@ def _config_number(text):
     try:
         value = float(text.strip())
     except ValueError as exc:
-        raise ReadFailed("read failed: a threshold setting is not a number") from exc
+        raise NoReading("read failed: a threshold setting is not a number") from exc
     if not math.isfinite(value):
-        raise ReadFailed("read failed: a threshold setting is not a number")
+        raise NoReading("read failed: a threshold setting is not a number")
     return value
 
 
@@ -265,7 +309,7 @@ def _model_set(text):
 
 def _setting(settings, name):
     if settings[name] is None:
-        raise ReadFailed(f"read failed: the {SETTINGS[name]} setting could not be read")
+        raise NoReading(f"read failed: the {SETTINGS[name]} setting could not be read")
     return settings[name].strip()
 
 
@@ -293,10 +337,16 @@ def _read_stamp(path):
 
 
 def _write_json(path, value, what):
+    """Write through a new mode 600 file and a rename. Whatever sits at the temporary name is removed first and
+    never opened, so a link planted there is neither followed nor given the value, and no old mode is kept."""
     tmp = f"{path}.tmp"
     try:
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        _private_folder(path)
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
             json.dump(value, handle)
         os.replace(tmp, path)
     except OSError as exc:
@@ -376,7 +426,7 @@ def _login_epoch(text):
     try:
         moment = datetime.datetime.fromisoformat(iso)
     except ValueError as exc:
-        raise ReadFailed("read failed: loginExpiresAt does not parse") from exc
+        raise NoReading("read failed: loginExpiresAt does not parse") from exc
     return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
 
 
@@ -385,6 +435,9 @@ def healthy(data, days, now):
     # A disabled account is out of rotation: neither its usage status nor its login is judged until it is enabled.
     checked = [(account, _login_epoch(account.get("loginExpiresAt"))) for account in data["accounts"]
                if not _disabled(account)]
+    if not checked:
+        # Nothing was judged, so "all fine" would be a verdict about no account at all.
+        return UNHEALTHY, "no account is enabled"
     for account, expires in checked:
         number = account.get("number")
         if account.get("usageStatus") != "ok":
@@ -461,10 +514,13 @@ def main(argv=None, run=None, now=None):
     except UsageError as exc:
         print(f"usage: account_probes.py SUBCOMMAND [ARGS] (see --help): {exc}", file=sys.stderr)
         return FAILED
-    except ReadFailed as exc:
+    except NoReading as exc:
         if FAILED_READ_OK in args:
             print(f"{exc}; not judged")
-            return HEALTHY
+            return NOT_JUDGED
+        print(exc)
+        return FAILED
+    except ReadFailed as exc:
         print(exc)
         return FAILED
     print(reason)

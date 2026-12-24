@@ -278,7 +278,7 @@ def test_every_json_example_in_a_skill_passes_the_code_that_reads_it(monkeypatch
                 azure_source.validate(example)
                 seen.append("azure")
             elif "checks" in example:
-                assert set(example) <= {"node", "checks", "stale_after"}
+                assert {"node", "checks"} <= set(example) <= {"node", "checks", "stale_after"}
                 checks.validate_checks(example["checks"])
                 seen.append("process")
             else:

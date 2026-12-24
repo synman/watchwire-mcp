@@ -1,9 +1,13 @@
 import datetime
+import errno
+import fcntl
 import importlib.util
 import json
+import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -316,15 +320,22 @@ def test_the_cache_file_is_private_and_holds_no_name(capsys, tmp_path):
     text = cache.read_text()
     assert stat.S_IMODE(cache.stat().st_mode) == 0o600
     assert stat.S_IMODE((cache.parent / "accounts.json.lock").stat().st_mode) == 0o600
+    assert stat.S_IMODE(cache.parent.stat().st_mode) == 0o700
+    assert sorted(path.name for path in cache.parent.iterdir()) == ["accounts.json", "accounts.json.lock"]
     for banned in ("@", "Example Org", "org-0001", "email", "organization"):
         assert banned not in text
     assert json.loads(text)["at"] == NOW_DATE
 
 
-WHOLE = {"at": NOW_DATE, "active": 1, "accounts": [acct(1)],
+WHOLE = {"at": NOW_DATE, "source": ap._source(CSWAP), "active": 1, "accounts": [acct(1)],
          "settings": {"threshold": "90", "weekly": "(none)", "model": "(none)"}}
 BROKEN = {"not-json": "garbage", "a-list": [], "at-not-a-number": dict(WHOLE, at=True),
-          "failed-not-text": {"at": NOW_DATE, "failed": 7}, "account-not-an-object": dict(WHOLE, accounts=[1]),
+          "failed-not-text": {"at": NOW_DATE, "source": ap._source(CSWAP), "failed": 7},
+          "account-not-an-object": dict(WHOLE, accounts=[1]),
+          "made-by-another-switcher": dict(WHOLE, source=ap._source("/other/bin/cswap")),
+          "a-failure-of-another-switcher": {"at": NOW_DATE, "source": ap._source("/other/bin/cswap"),
+                                            "failed": "read failed: cswap did not run"},
+          "no-source": {key: value for key, value in WHOLE.items() if key != "source"},
           "accounts-not-a-list": dict(WHOLE, accounts={}), "a-setting-missing": dict(WHOLE, settings={"model": "all"}),
           "settings-not-an-object": dict(WHOLE, settings=[]), "settings-a-number": dict(WHOLE, settings=5),
           "at-text": dict(WHOLE, at="soon"),
@@ -380,11 +391,12 @@ def test_every_cswap_call_of_one_reading_shares_the_budget(capsys, monkeypatch):
 
 
 @pytest.mark.parametrize("argv,code,reason", [
-    (["capacity"], 0, "read failed: cswap exited 1; not judged"),
-    (["return-on-time", "2", "5", "STAMP"], 0, "read failed: cswap exited 1; not judged"),
+    (["capacity"], 3, "read failed: cswap exited 1; not judged"),
+    (["return-on-time", "2", "5", "STAMP"], 3, "read failed: cswap exited 1; not judged"),
     (["bogus"], 2, ""),
 ])
-def test_failed_read_ok_turns_only_a_failed_read_into_healthy(capsys, tmp_path, argv, code, reason):
+def test_failed_read_ok_answers_not_judged_and_never_healthy_when_the_switcher_gave_no_reading(
+        capsys, tmp_path, argv, code, reason):
     args = [str(tmp_path / "stamp.json") if arg == "STAMP" else arg for arg in argv]
     got, out = probe(capsys, cswap(list_reply=(1, "")), *args, "--failed-read-ok")
     assert (got, out.strip()) == (code, reason)
@@ -405,18 +417,35 @@ esac
 
 
 def test_probes_running_at_once_share_one_reading(tmp_path):
-    """Six real probe processes at once, as a pusher runs them: one takes the lock and reads, the rest wait."""
+    """Six real probe processes at once, as a pusher runs them: one takes the lock and reads, the rest wait.
+
+    The test holds the lock itself while the six start, so all of them are waiting for it when it is let go:
+    the overlap does not rest on how fast six interpreters start."""
     log, answer, fake = tmp_path / "starts.log", tmp_path / "answer.json", tmp_path / "cswap"
     answer.write_text(listing(acct(1), acct(2, usage=SPENT), acct(3)))
     fake.write_text(FAKE_CSWAP.format(log=log, answer=answer))
     fake.chmod(0o700)
-    argv = [sys.executable, str(SCRIPT), "--cswap", str(fake), "--cache", str(tmp_path / "c" / "accounts.json"),
-            "--line", "90"]
+    cache = tmp_path / "c" / "accounts.json"
+    cache.parent.mkdir(mode=0o700)
+    argv = [sys.executable, str(SCRIPT), "--cswap", str(fake), "--cache", str(cache), "--line", "90"]
     verbs = [["ready", "1"], ["ready", "2"], ["ready", "3"], ["capacity"], ["on-account", "1"], ["will-last"]]
-    procs = [subprocess.Popen(argv + verb, stdout=subprocess.PIPE, text=True) for verb in verbs]
-    codes = [proc.wait(timeout=30) for proc in procs]
-    for proc in procs:
-        proc.stdout.close()
+    held = os.open(f"{cache}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    procs = []
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        for verb in verbs:
+            procs.append(subprocess.Popen(argv + verb, stdout=subprocess.PIPE, text=True))
+        time.sleep(1.5)
+        assert not log.exists(), "a probe read the switcher without the lock"
+        fcntl.flock(held, fcntl.LOCK_UN)
+        codes = [proc.wait(timeout=30) for proc in procs]
+    finally:
+        os.close(held)
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
     assert codes == [0, 1, 0, 0, 0, 0]
     assert sorted(log.read_text().splitlines()) == sorted([
         "config get autoswitch.model", "config get autoswitch.threshold", "config get autoswitch.weeklyThreshold",
@@ -458,10 +487,12 @@ def test_max_age_decides_freshness(capsys, max_age, code):
     ([acct(1), acct(2, status="stale", disabled=False)], 1),
     ([acct(1, status="stale"), acct(2, login="next tuesday")], 2),
     ([acct(1, login="2026-12-28T00:00:00Z"), acct(2, login="next tuesday")], 2),
+    ([acct(1, disabled=True)], 1),
+    ([acct(1, disabled=True), acct(2, disabled=True, login="next tuesday")], 1),
 ], ids=["all-fine", "status-not-ok", "login-inside-window", "login-unparseable", "no-login-passes",
         "disabled-status-not-judged", "disabled-login-not-judged", "disabled-login-not-parsed",
         "disabled-false-is-judged", "unreadable-login-after-a-bad-status",
-        "unreadable-login-after-a-near-login"])
+        "unreadable-login-after-a-near-login", "the-only-account-disabled", "every-account-disabled"])
 def test_healthy(capsys, accounts, code):
     got, _ = probe(capsys, cswap(*accounts), "healthy", "7", now=NOW_DATE)
     assert got == code
@@ -502,6 +533,10 @@ READ_FAILURES = [
     pytest.param((0, listing(acct(1, usage={"fiveHour": {"pct": 10.0}, "scoped": ["Fable"]}))),
                  id="scoped-row-not-an-object"),
     pytest.param((0, listing()), id="no-accounts"),
+    pytest.param((0, listing(acct(1), active="one")), id="active-not-a-number"),
+    pytest.param((0, json.dumps({"schemaVersion": 1, "activeAccountNumber": 1, "accounts": [1]})),
+                 id="account-not-an-object"),
+    pytest.param((0, listing(acct(1, usage={"fiveHour": {"pct": 10.0}, "scoped": "Fable"}))), id="scoped-not-a-list"),
 ]
 
 
@@ -554,3 +589,303 @@ def test_usage_errors_exit_two_without_reading(argv, capsys):
     assert ap.main(["--cswap", CSWAP, *argv], run=fake, now=lambda: NOW) == 2
     assert fake.calls == []
     assert "usage" in capsys.readouterr().err
+
+
+# What --failed-read-ok covers, and what it never hides.
+
+def test_healthy_says_no_account_is_enabled_and_never_all_fine(capsys):
+    code, out = probe(capsys, cswap(acct(1, disabled=True), acct(2, disabled=True)), "healthy", "7", now=NOW_DATE)
+    assert (code, out) == (1, "no account is enabled\n")
+
+
+@pytest.mark.parametrize("reply", READ_FAILURES)
+def test_failed_read_ok_covers_every_way_the_switcher_gives_no_reading(capsys, reply):
+    code, out = probe(capsys, cswap(list_reply=reply), "capacity", "--failed-read-ok")
+    assert code == 3 and out.startswith("read failed") and out.endswith("; not judged\n")
+
+
+@pytest.mark.parametrize("fake,argv", [
+    (failing(cswap(acct(1)), THRESHOLD), ["capacity"]),
+    (cswap(acct(1), threshold="high"), ["capacity"]),
+    (cswap(acct(1, login="next tuesday")), ["healthy", "7"]),
+], ids=["a-setting-not-read", "a-setting-not-a-number", "a-login-that-does-not-parse"])
+def test_failed_read_ok_covers_a_setting_or_a_login_the_switcher_answered_unreadably(capsys, fake, argv):
+    assert probe(capsys, fake, *argv)[0] == 2
+    code, out = probe(capsys, fake, *argv, "--failed-read-ok")
+    assert code == 3 and out.endswith("; not judged\n")
+
+
+def unwritable(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    return str(blocker / "ready.json")
+
+
+def unremovable(tmp_path):
+    stamp = tmp_path / "stamp"
+    (stamp / "inside").mkdir(parents=True)
+    return str(stamp)
+
+
+NOT_COVERED = [
+    pytest.param(lambda tmp: (cswap(acct(1), acct(2)), ["return-on-time", "9", "5", str(tmp / "s.json")]),
+                 "account 9 is not listed", id="an-account-that-is-not-listed"),
+    pytest.param(lambda tmp: (cswap(acct(1), acct(2)), ["ready", "9"]),
+                 "account 9 is not listed", id="ready-for-an-account-that-is-not-listed"),
+    pytest.param(lambda tmp: (cswap(acct(1), acct(2)), ["return-on-time", "2", "5", unwritable(tmp)]),
+                 "read failed: cannot write the stamp", id="a-stamp-that-cannot-be-written"),
+    pytest.param(lambda tmp: (cswap(acct(1), acct(2)), ["return-on-time", "1", "5", unremovable(tmp)]),
+                 "read failed: cannot remove the stamp", id="a-stamp-that-cannot-be-removed"),
+    pytest.param(lambda tmp: (cswap(acct(1), acct(2, age=9999)), ["return-on-time", "2", "5", str(tmp / "s.json")]),
+                 "read failed: account 2 usage is not fresh", id="stale-usage-on-return-on-time"),
+    pytest.param(lambda tmp: (cswap(acct(1), acct(2, age=9999)), ["ready", "2"]),
+                 "read failed: account 2 usage is not fresh", id="stale-usage-on-ready"),
+    pytest.param(lambda tmp: (cswap(acct(1, usage=SPENT), acct(2, age=9999)), ["capacity"]),
+                 "read failed: no fresh account is ready and some usage is stale", id="stale-usage-on-capacity"),
+    pytest.param(lambda tmp: (cswap(acct(1, age=9999)), ["will-last"]),
+                 "read failed: active account usage is not fresh", id="stale-usage-on-will-last"),
+    pytest.param(lambda tmp: (cswap(acct(1), active=None), ["will-last"]),
+                 "read failed: no active account", id="no-active-account"),
+]
+
+
+@pytest.mark.parametrize("build,reason", NOT_COVERED)
+def test_failed_read_ok_hides_no_failure_but_a_missing_reading(capsys, tmp_path, build, reason):
+    fake, argv = build(tmp_path)
+    assert probe(capsys, fake, *argv) == (2, reason + "\n")
+    assert probe(capsys, fake, *argv, "--failed-read-ok") == (2, reason + "\n")
+
+
+def test_an_overdue_return_never_reads_up_for_one_failed_read(capsys, tmp_path):
+    stamp = tmp_path / "stamp.json"
+    stamp.write_text('{"since": 300}')
+    argv = ["return-on-time", "2", "5", str(stamp), "--failed-read-ok"]
+    good, bad = cswap(acct(1), acct(2)), cswap(list_reply=(1, ""))
+    codes = [probe(capsys, fake, *argv)[0] for fake in (good, bad, good)]
+    assert codes == [1, 3, 1]
+    assert ap.NOT_JUDGED == 3 and ap.HEALTHY == 0
+
+
+# The cache: its lock, its budget, its switcher, its writer.
+
+def cached(capsys, fake, cache, *argv, now=NOW, program=CSWAP):
+    code = ap.main(["--cswap", program, "--cache", str(cache), *argv], run=fake, now=lambda: now)
+    return code, capsys.readouterr().out
+
+
+def test_the_default_cache_age_is_45_seconds(capsys, tmp_path):
+    fake, cache = three(), tmp_path / "accounts.json"
+    cached(capsys, fake, cache, "capacity", now=NOW)
+    cached(capsys, fake, cache, "capacity", now=NOW + 45)
+    assert len(fake.calls) == 4
+    cached(capsys, fake, cache, "capacity", now=NOW + 46)
+    assert len(fake.calls) == 8
+
+
+def test_every_probe_shares_one_default_cache_file_under_the_home_folder(capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    fake = three()
+    for argv in (["capacity"], ["on-account", "1"], ["ready", "3"]):
+        assert ap.main(["--cswap", CSWAP, *argv], run=fake, now=lambda: NOW) == 0
+    capsys.readouterr()
+    assert len(fake.calls) == 4
+    folder = tmp_path / ".cache" / "watchwire-push"
+    assert sorted(path.name for path in folder.iterdir()) == ["accounts.json", "accounts.json.lock"]
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+
+def test_a_cache_that_cannot_be_written_says_the_cache_and_not_the_stamp(capsys, tmp_path):
+    cache = tmp_path / "c" / "accounts.json"
+    cache.mkdir(parents=True)
+    assert cached(capsys, three(), cache, "capacity") == (2, "read failed: cannot write the cache\n")
+    assert cached(capsys, three(), cache, "capacity", "--failed-read-ok") == (
+        2, "read failed: cannot write the cache\n")
+
+
+def test_a_cached_failure_keeps_its_reason(capsys, tmp_path):
+    fake, cache = cswap(list_reply=(3, "")), tmp_path / "accounts.json"
+    assert cached(capsys, fake, cache, "capacity") == (2, "read failed: cswap exited 3\n")
+    assert cached(capsys, fake, cache, "on-account", "1") == (2, "read failed: cswap exited 3\n")
+    assert cached(capsys, fake, cache, "capacity", "--failed-read-ok") == (
+        3, "read failed: cswap exited 3; not judged\n")
+    assert [tuple(argv[1:]) for argv, _ in fake.calls] == [LIST]
+
+
+class TwoSwitchers(FakeCswap):
+    """Answers as a working switcher at CSWAP and as a program that does not run anywhere else."""
+
+    def __call__(self, argv, **kwargs):
+        if argv[0] != CSWAP:
+            self.calls.append((argv, kwargs))
+            raise OSError("no such program")
+        return super().__call__(argv, **kwargs)
+
+
+def test_a_reading_is_kept_for_the_switcher_that_made_it(capsys, tmp_path):
+    fake, cache = TwoSwitchers(three().replies), tmp_path / "accounts.json"
+    wrong = "/wrong/bin/cswap"
+    assert cached(capsys, fake, cache, "capacity", program=wrong) == (2, "read failed: cswap did not run\n")
+    assert cached(capsys, fake, cache, "capacity")[0] == 0, "another switcher's failure was served"
+    assert cached(capsys, fake, cache, "on-account", "1")[0] == 0
+    assert [argv[0] for argv, _ in fake.calls] == [wrong] + [CSWAP] * 4
+    assert cached(capsys, fake, cache, "capacity", program=wrong)[0] == 2, "another switcher's reading was served"
+    assert len(fake.calls) == 6
+
+
+class Clock:
+    """time.monotonic for one test: each call answers the next tick, then the last one for ever."""
+
+    def __init__(self, *ticks):
+        self.ticks = list(ticks)
+
+    def __call__(self):
+        return self.ticks.pop(0) if len(self.ticks) > 1 else self.ticks[0]
+
+
+def busy_then_free(times):
+    """A flock that says the lock is held TIMES times, then gives it."""
+    left = [times]
+
+    def flock(fd, how):
+        assert how == fcntl.LOCK_EX | fcntl.LOCK_NB, "the lock must be asked for without blocking"
+        if left[0]:
+            left[0] -= 1
+            raise BlockingIOError(errno.EWOULDBLOCK, "held")
+
+    return flock
+
+
+def test_the_wait_for_the_lock_is_inside_the_one_budget(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(ap.fcntl, "flock", busy_then_free(2))
+    monkeypatch.setattr(ap.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(ap.time, "monotonic", Clock(100.0, 103.0, 106.0, 107.0))
+    fake = three()
+    assert cached(capsys, fake, tmp_path / "accounts.json", "capacity")[0] == 0
+    assert [kwargs["timeout"] for _, kwargs in fake.calls] == [1.0, 1.0, 1.0, 1.0]
+
+
+def test_a_lock_that_stays_held_past_the_budget_is_a_missing_reading_and_starts_no_cswap(capsys, tmp_path,
+                                                                                         monkeypatch):
+    monkeypatch.setattr(ap.fcntl, "flock", busy_then_free(10 ** 6))
+    monkeypatch.setattr(ap.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(ap.time, "monotonic", Clock(100.0, 104.0, 108.0))
+    fake, cache = three(), tmp_path / "accounts.json"
+    reason = "read failed: the shared reading was not ready in time"
+    assert cached(capsys, fake, cache, "capacity") == (2, reason + "\n")
+    monkeypatch.setattr(ap.time, "monotonic", Clock(100.0, 104.0, 108.0))
+    assert cached(capsys, fake, cache, "capacity", "--failed-read-ok") == (3, reason + "; not judged\n")
+    assert fake.calls == []
+
+
+def test_a_real_lock_held_by_another_run_is_waited_for_and_not_read_around(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(ap, "BUDGET", 0.3)
+    cache = tmp_path / "accounts.json"
+    held = os.open(f"{cache}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        fake, started = three(), time.monotonic()
+        code, out = cached(capsys, fake, cache, "capacity")
+        waited = time.monotonic() - started
+    finally:
+        os.close(held)
+    assert (code, out) == (2, "read failed: the shared reading was not ready in time\n")
+    assert fake.calls == [] and 0.3 <= waited < 5
+
+
+def test_a_lock_the_system_refuses_is_a_failed_read_and_never_a_traceback(capsys, tmp_path, monkeypatch):
+    def refused(fd, how):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(ap.fcntl, "flock", refused)
+    fake, cache = three(), tmp_path / "accounts.json"
+    assert cached(capsys, fake, cache, "capacity") == (2, "read failed: cannot take the cache lock\n")
+    assert cached(capsys, fake, cache, "capacity", "--failed-read-ok") == (
+        2, "read failed: cannot take the cache lock\n")
+    assert fake.calls == []
+
+
+def test_the_writer_never_follows_a_link_left_at_its_temporary_name(capsys, tmp_path):
+    victim, stamp = tmp_path / "victim.txt", tmp_path / "shared" / "ready.json"
+    victim.write_text("keep")
+    stamp.parent.mkdir()
+    os.symlink(victim, f"{stamp}.tmp")
+    code, _ = probe(capsys, cswap(acct(1), acct(2)), "return-on-time", "2", "5", str(stamp))
+    assert code == 0 and json.loads(stamp.read_text()) == {"since": NOW}
+    assert victim.read_text() == "keep" and not stamp.is_symlink()
+    assert not os.path.lexists(f"{stamp}.tmp")
+
+
+def test_a_link_planted_after_the_cleanup_is_refused_and_never_followed(capsys, tmp_path, monkeypatch):
+    victim, stamp = tmp_path / "victim.txt", tmp_path / "ready.json"
+    victim.write_text("keep")
+    os.symlink(victim, f"{stamp}.tmp")
+    monkeypatch.setattr(ap.os, "unlink", lambda path: None)
+    code, out = probe(capsys, cswap(acct(1), acct(2)), "return-on-time", "2", "5", str(stamp))
+    assert (code, out) == (2, "read failed: cannot write the stamp\n")
+    assert victim.read_text() == "keep" and not stamp.exists()
+
+
+def test_the_writer_never_keeps_the_mode_of_a_file_left_at_its_temporary_name(capsys, tmp_path):
+    stamp = tmp_path / "ready.json"
+    leftover = tmp_path / "ready.json.tmp"
+    leftover.write_text("old")
+    leftover.chmod(0o666)
+    code, _ = probe(capsys, cswap(acct(1), acct(2)), "return-on-time", "2", "5", str(stamp))
+    assert code == 0 and stat.S_IMODE(stamp.stat().st_mode) == 0o600
+
+
+def open_folder(tmp_path, monkeypatch, home="home"):
+    """A stamp folder an older probe left open to other users, with a home folder beside it."""
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home").chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path / home))
+    folder = tmp_path / "state"
+    folder.mkdir()
+    folder.chmod(0o755)
+    return folder
+
+
+def stamp_in(capsys, folder):
+    """Run the probe that writes a stamp into folder; the folder's mode after, and whether the stamp is there."""
+    stamp = folder / "ready.json"
+    probe(capsys, cswap(acct(1), acct(2)), "return-on-time", "2", "5", str(stamp))
+    return stat.S_IMODE(folder.stat().st_mode), stamp.exists()
+
+
+def test_a_folder_that_is_already_there_is_closed_to_other_users(capsys, tmp_path, monkeypatch):
+    assert stamp_in(capsys, open_folder(tmp_path, monkeypatch)) == (0o700, True)
+
+
+def test_the_home_folder_keeps_its_mode_when_a_stamp_is_kept_in_it(capsys, tmp_path, monkeypatch):
+    open_folder(tmp_path, monkeypatch)
+    assert stamp_in(capsys, tmp_path / "home") == (0o755, True)
+
+
+def test_a_folder_the_probe_makes_is_never_open_even_for_a_moment(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(ap.os, "chmod", lambda path, mode: None)
+    assert stamp_in(capsys, tmp_path / "made") == (0o700, True)
+
+
+def test_a_stale_account_that_is_not_ready_keeps_its_stamp(capsys, tmp_path):
+    stamp = tmp_path / "ready.json"
+    stamp.write_text('{"since": 300}')
+    code, out = probe(capsys, cswap(acct(1), acct(2, usage=SPENT, age=9999)), "return-on-time", "2", "5", str(stamp))
+    assert code == 2 and "usage is not fresh" in out
+    assert json.loads(stamp.read_text()) == {"since": 300}
+
+
+def test_a_folder_of_another_user_keeps_its_mode(capsys, tmp_path, monkeypatch):
+    folder = open_folder(tmp_path, monkeypatch)
+    uid = os.getuid()
+    monkeypatch.setattr(ap.os, "getuid", lambda: uid + 1)
+    assert stamp_in(capsys, folder) == (0o755, True)
+
+
+def test_a_folder_is_closed_when_there_is_no_home_folder(capsys, tmp_path, monkeypatch):
+    assert stamp_in(capsys, open_folder(tmp_path, monkeypatch, home="no-such-home")) == (0o700, True)
+
+
+def test_a_stamp_folder_the_probe_makes_is_private(capsys, tmp_path):
+    stamp = tmp_path / "made" / "ready.json"
+    probe(capsys, cswap(acct(1), acct(2)), "return-on-time", "2", "5", str(stamp))
+    assert stamp.exists() and stat.S_IMODE(stamp.parent.stat().st_mode) == 0o700

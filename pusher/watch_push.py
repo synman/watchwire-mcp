@@ -47,6 +47,8 @@ JSON_MAX = 1048576  # bytes: a json_value file over this is not read
 CHECK_WORKERS = 4  # checks run at once, so one that hangs for RUN_TIMEOUT does not hold up the rest
 UNREAD_CHECKS = 5  # cycles in a row a check may stay unread before it is reported false
 PROBE_UNREAD = 2  # a probe's exit code for "I could not read the state"
+PROBE_HELD = 3  # a probe's exit code for "not judged: keep my last verdict for as long as this lasts"
+HELD = "held"  # what probe() returns for PROBE_HELD; never passed to debounce
 
 
 class ConfigError(Exception):
@@ -107,12 +109,16 @@ def load_checks_file(path):
 
 
 def tmux_session(session, run=None):
-    """True when tmux has the session, False when it says it has not, None when tmux did not answer."""
+    """True when tmux has the session, False when it says it has not, None when tmux did not answer:
+    it could not run, ran out of time or was ended by a signal."""
     runner = run or subprocess.run
     try:
         proc = runner(["tmux", "has-session", "-t", session], capture_output=True, timeout=RUN_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as exc:
         log.debug("%s unread %s", "tmux_session", type(exc).__name__)
+        return None
+    if proc.returncode < 0:
+        log.debug("%s unread signal %d", "tmux_session", -proc.returncode)
         return None
     return proc.returncode == 0
 
@@ -143,7 +149,8 @@ def process(match, run=None, self_pid=None):
 
 def probe(argv, run=None):
     """True when the node-defined command exits 0 within RUN_TIMEOUT, with no shell. None when it could not
-    read its state: it did not run, ran out of time or exited PROBE_UNREAD. Any other exit is False."""
+    read its state: it did not run, ran out of time or exited PROBE_UNREAD. HELD when it exited PROBE_HELD:
+    the probe chose not to judge, and its last verdict stands. Any other exit is False."""
     runner = run or subprocess.run
     try:
         proc = runner(argv, capture_output=True, timeout=RUN_TIMEOUT)
@@ -152,6 +159,8 @@ def probe(argv, run=None):
         return None
     if proc.returncode != 0:
         log.debug("%s exit %d", "probe", proc.returncode)
+    if proc.returncode == PROBE_HELD:
+        return HELD
     return None if proc.returncode == PROBE_UNREAD else proc.returncode == 0
 
 
@@ -324,17 +333,22 @@ def run_check(check, run=None, now=None, self_pid=None, baselines=None, probes=N
     return heartbeat_file(check["path"], check["max_age"], now=now)
 
 
-def hold_unread(fails, unread, name, bad_checks, unread_checks, settled):
+def hold_unread(fails, unread, name, bad_checks, unread_checks, settled, counted=True):
     """The report value of a check whose state could not be read this cycle: its last verdict, held.
 
     A failed read says nothing about the thing checked, so it never counts toward bad_checks. After
     unread_checks unread cycles in a row the value is False, so a check that can never be read still
-    reaches its owner. Before that a name already down stays False, a settled name stays True, and any
-    other name is None (pending: left out of the report)."""
-    unread[name] = unread.get(name, 0) + 1
-    if unread[name] >= unread_checks:
+    reaches its owner. From then the name is down like any other: the next read that misses keeps it
+    False, and only a read that passes brings it back. Before that a name already down stays False, a
+    settled name stays True, and any other name is None (pending: left out of the report). A cycle a
+    probe asked to be held (counted False) is not an unread cycle: it neither adds to that count nor
+    clears it."""
+    if counted:
+        unread[name] = unread.get(name, 0) + 1
         if unread[name] == unread_checks:
             log.warning("a check stayed unread %d cycles in a row; reported false", unread_checks)
+    if unread.get(name, 0) >= unread_checks:
+        fails[name] = bad_checks
         return False
     if fails.get(name, 0) >= bad_checks:
         return False
@@ -342,7 +356,8 @@ def hold_unread(fails, unread, name, bad_checks, unread_checks, settled):
 
 
 def run_checks(checks, **kwargs):
-    """Name -> result for every check, CHECK_WORKERS at a time. A result is True, False or None for unread."""
+    """Name -> result for every check, CHECK_WORKERS at a time. A result is True, False, None for unread
+    or HELD for a probe that asked for its last verdict to stand."""
     with concurrent.futures.ThreadPoolExecutor(CHECK_WORKERS) as pool:
         return dict(zip([check["name"] for check in checks],
                         pool.map(lambda check: run_check(check, **kwargs), checks)))
@@ -404,7 +419,7 @@ def accept_checks(items):
             validate_check(item)
         except (ValueError, TypeError) as exc:
             name = item.get("name") if isinstance(item, dict) else None
-            log.warning("check refused, reported false: %s", exc)
+            log.warning("check refused, reported false: %s", str(exc).replace("check {} ".format(name), "check "))
             if isinstance(name, str) and re.fullmatch(NAME_RE, name):
                 accepted.setdefault(name, {"name": name})
             else:
@@ -449,11 +464,21 @@ def load_cached_checks(path):
     return checks
 
 
+def private_folder(path):
+    """Make the folder of path, for this user alone. A folder that is already there is closed to others
+    too, unless it is the home folder or another user's: those are not the pusher's to change."""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    home = os.path.expanduser("~")
+    if os.stat(folder).st_uid == os.getuid() and not (os.path.exists(home) and os.path.samefile(folder, home)):
+        os.chmod(folder, 0o700)
+
+
 def save_checks(path, checks):
     """Write the list atomically; a failed write is logged and never stops the pusher."""
     full = os.path.expanduser(path)
     try:
-        os.makedirs(os.path.dirname(full) or ".", mode=0o700, exist_ok=True)
+        private_folder(full)
         tmp = full + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(checks, fh)
@@ -488,9 +513,9 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
         if check["kind"] in ("log_match", "json_above", "json_value"):
             report[name] = ok
             continue
-        if ok is None:
+        if ok is None or ok is HELD:
             verdict = hold_unread(fails, unread, name, config["bad_checks"],
-                                  config.get("unread_checks", UNREAD_CHECKS), settled)
+                                  config.get("unread_checks", UNREAD_CHECKS), settled, counted=ok is None)
         else:
             unread.pop(name, None)
             verdict = debounce(fails, name, ok, config["bad_checks"], settled=settled)
@@ -524,7 +549,8 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
 def dry_run(checks, run=None, now=None, self_pid=None, probes=None):
     for check in checks:
         ok = run_check(check, run=run, now=now, self_pid=self_pid, probes=probes)
-        print("%s %s" % (check["name"], "unread" if ok is None else "true" if ok else "false"))
+        print("%s %s" % (check["name"], "unread" if ok is None else "held" if ok is HELD else
+                         "true" if ok else "false"))
 
 
 def usage_error(message):

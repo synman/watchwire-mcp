@@ -553,3 +553,176 @@ def test_the_pusher_and_the_adapters_hold_the_one_bounded_search():
     assert watch_push.bounded_search is checks.bounded_search
     assert watch.bounded_search is checks.bounded_search
     assert http_probe.bounded_search is checks.bounded_search
+
+
+# The path refusal holds for what the disk resolves, not for what was typed.
+
+LONG_S, KELVIN = "\u017f", "\u212a"
+LOOK_ALIKES = [f"~/work/.credential{LONG_S}.j{LONG_S}on", f"~/.{LONG_S}sh/config", f"~/.{LONG_S}{LONG_S}h/config",
+               f"~/.aw{LONG_S}/credentials", f"~/.{KELVIN}ube/config", f"~/keys/server.{KELVIN}ey",
+               f"~/x/.claude.j{LONG_S}on", f"~/.pa{LONG_S}{LONG_S}word-store/x", "~/.\uff53\uff53\uff48/config",
+               "~/.s\u200dsh/config", f"~/x/{LONG_S}hell_hi{LONG_S}tory", "~/x/\uff0esecret*/y",
+               f"~/Library/{KELVIN}eychains/login.keychain-db", f"~/Library/{KELVIN}eychains/x", f"~/Library/Keychain{LONG_S}/x", "~/\uff2cibrary/Keychains/x", f"~/x/id_r{LONG_S}a", "~/app/prod.\uff25NV",
+               f"~/x/.netrc.{LONG_S}ave", f"~/x/{KELVIN}ey.{KELVIN}ey"]
+COPIES = ["~/work/.credentials.json.bak", "~/work/.credentials.json.tmp", "~/work/.claude.json.backup",
+          "~/x/credentials.json~", "~/x/.netrc.orig", "~/x/.netrc~", "~/keys/server.key.old", "~/keys/server.key~",
+          "~/cert.pem.bak", "~/app/prod.env.bak", "~/x/.zsh_history.bak", "~/x/zsh_history.old", "~/x/.npmrc.save",
+          "~/x/store.vault.1", "~/x/.git-credentials.old"]
+SLASHED = ["~/work/.credentials.json/", "~/work/.credentials.json/.", "~/work/.credentials.json//", "~/x/id_rsa/./",
+           "~/keys/server.key/"]
+PLAIN = ["~/logs/keyboard.log", "~/work/key.txt", "~/work/vault.log", "~/work/monkey.json", "~/notes/environment.md",
+         "~/logs/history.log", "~/data/shell_history_report.txt", "~/work/pem.txt", "~/work/app.keys.json",
+         "~/work/envoy.yaml", "~/work/credential-notes.txt", "~/work/r\u00e9sum\u00e9.txt"]
+
+
+@pytest.mark.parametrize("text,folded", [(f".{LONG_S}SH", ".ssh"), (f"{KELVIN}EY", "key"), ("s\u200dsh", "ssh"),
+                                         ("\uff53\uff53\uff48", "ssh"), ("Stra\u00dfe", "strasse"), ("plain", "plain"),
+                                         ("\u2133\u210b", "mh"), ("\u01f0", "\u01f0"), ("J\u030c", "\u01f0")])
+def test_fold_reads_a_name_as_a_disk_that_ignores_case_and_letter_forms_does(text, folded):
+    assert c._fold(text) == folded
+
+
+@pytest.mark.parametrize("kind", ["heartbeat_file", "log_match", "changed"])
+@pytest.mark.parametrize("path", LOOK_ALIKES + COPIES + SLASHED)
+def test_a_look_alike_a_copy_and_a_trailing_slash_are_refused_when_a_watch_is_added(kind, path):
+    assert c._protected(path) is True
+    with pytest.raises(ValueError, match="path reads a protected location"):
+        c.validate_check(_with_path(kind, path))
+
+
+@pytest.mark.parametrize("path", LOOK_ALIKES + COPIES + SLASHED)
+def test_a_look_alike_a_copy_and_a_trailing_slash_are_refused_when_a_file_is_read(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert c.real_path_protected(path) is True
+
+
+@pytest.mark.parametrize("path", PLAIN)
+def test_a_name_that_only_resembles_a_protected_one_stays_watchable(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert c._protected(path) is False and c.real_path_protected(path) is False
+    c.validate_check(_with_path("heartbeat_file", path))
+
+
+def test_a_path_of_no_parts_is_not_a_protected_name():
+    assert c._protected("~/") is False and c._protected("~/./") is False
+
+
+def planted_home(tmp_path):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "config").write_text("PLANTED-FAKE-SSH")
+    (home / "work").mkdir()
+    (home / "work" / ".credentials.json").write_text("PLANTED-FAKE-VALUE")
+    (home / "work" / "notes.txt").write_text("plain")
+    return home
+
+
+def test_the_disk_and_not_the_fold_table_decides_what_a_spelling_names(tmp_path, monkeypatch):
+    """On a disk that opens `.ssh` under the long s, with a fold table that does not know that letter."""
+    home = planted_home(tmp_path)
+    if not (home / f".{LONG_S}sh" / "config").exists():
+        pytest.skip("this disk does not fold the long s")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(c, "_fold", str.lower)
+    assert c._protected(f"~/.{LONG_S}sh/config") is False, "the fold table must be blind for this proof"
+    assert c.real_path_protected(f"~/.{LONG_S}sh/config") is True
+    assert c.real_path_protected(f"~/work/.credential{LONG_S}.j{LONG_S}on") is True
+    assert c.real_path_protected("~/work/notes.txt") is False
+
+
+SECOND = "s\u00e9cond"  # a spelling no fold table maps to a protected name
+
+
+def second_spelling(monkeypatch, word, stored):
+    """Any disk: make lstat open STORED under the spelling WORD, as a disk that folds names does."""
+    real = os.lstat
+    monkeypatch.setattr(c.os, "lstat", lambda path, **kw: real(str(path).replace(word, stored), **kw))
+
+
+def test_stored_names_are_the_spellings_the_listing_holds_for_the_same_entry(tmp_path, monkeypatch):
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / "\u00f6ther").mkdir()
+    second_spelling(monkeypatch, SECOND, ".ssh")
+    assert c._stored_names(str(tmp_path), SECOND) == [".ssh"]
+    assert c._stored_names(str(tmp_path), "\u00f6ther") == ["\u00f6ther"]
+    assert c._stored_names(str(tmp_path), "\u00e4bsent") == ["\u00e4bsent"]
+    assert c._stored_names(str(tmp_path / "nowhere"), "\u00e4") == ["\u00e4"]
+
+
+def test_a_part_is_judged_as_the_disk_stores_it_on_any_disk(tmp_path, monkeypatch):
+    home = planted_home(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    second_spelling(monkeypatch, SECOND, ".ssh")
+    assert c._protected(f"~/{SECOND}/config") is False
+    assert c.real_path_protected(f"~/{SECOND}/config") is True
+    assert c.real_path_protected(f"~/work/{SECOND}") is False, "nothing is stored under that spelling there"
+
+
+def test_a_typed_spelling_is_judged_too_whatever_the_disk_stores_it_as(tmp_path, monkeypatch):
+    home = planted_home(tmp_path)
+    (home / "plain").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    second_spelling(monkeypatch, f".{LONG_S}sh", "plain")
+    assert c._stored_names(str(home), f".{LONG_S}sh") == ["plain"]
+    assert c.real_path_protected(f"~/.{LONG_S}sh/x") is True
+
+
+def test_every_name_a_file_is_stored_under_is_judged(tmp_path, monkeypatch):
+    home = planted_home(tmp_path)
+    (home / "work" / "a-first.txt").write_text("x")
+    os.link(home / "work" / "a-first.txt", home / "work" / "notes.key")
+    monkeypatch.setenv("HOME", str(home))
+    second_spelling(monkeypatch, SECOND, "notes.key")
+    assert c._stored_names(str(home / "work"), SECOND) == ["a-first.txt", "notes.key"]
+    assert c.real_path_protected(f"~/work/{SECOND}") is True
+
+
+def test_a_plain_ascii_path_reads_no_folder_listing(tmp_path, monkeypatch):
+    home = planted_home(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    listed = []
+    real = os.scandir
+    monkeypatch.setattr(c.os, "scandir", lambda path: listed.append(path) or real(path))
+    assert c.real_path_protected("~/work/notes.txt") is False
+    assert c.real_path_protected("~/.SSH/config") is True
+    assert listed == []
+    (home / "work" / SECOND).write_text("x")
+    assert c.real_path_protected(f"~/work/{SECOND}") is False
+    assert listed == [os.path.join(os.path.realpath(home), "work")]
+
+
+def test_below_home_asks_the_disk_which_ancestor_is_home(monkeypatch):
+    monkeypatch.setattr(c.os.path, "samefile", lambda a, b: a.lower() == b.lower())
+    assert c._below_home("/X/HOME/a/b", "/x/home") == ["a", "b"]
+    assert c._below_home("/x/elsewhere/a", "/x/home") is None
+    assert c._below_home("/x/home", "/x/home") is None
+
+
+def other_paths_to(home):
+    """Paths the disk resolves to HOME with no symlink in them: a case variant, and the macOS data volume."""
+    return [path for path in (str(home).swapcase(), "/System/Volumes/Data" + str(home))
+            if path != str(home) and os.path.isdir(path) and os.path.samefile(path, home)
+            and os.path.realpath(path) != os.path.realpath(home)]
+
+
+def test_a_link_to_a_second_spelling_of_home_is_still_under_home(tmp_path, monkeypatch):
+    home = planted_home(tmp_path)
+    others = other_paths_to(home)
+    if not others:
+        pytest.skip("this disk has no second spelling of a folder")
+    monkeypatch.setenv("HOME", str(home))
+    for number, other in enumerate(others):
+        link = home / "work" / f"link-{number}"
+        os.symlink(other + "/.ssh/config", link)
+        assert c.real_path_protected(f"~/work/link-{number}") is True, other
+
+
+def test_a_link_that_leaves_home_is_left_to_the_operating_system(tmp_path, monkeypatch):
+    home = planted_home(tmp_path)
+    outside = tmp_path / "outside.key"
+    outside.write_text("x")
+    os.symlink(outside, home / "work" / "out")
+    os.symlink(home / ".ssh" / "config", home / "work" / "in")
+    monkeypatch.setenv("HOME", str(home))
+    assert c.real_path_protected("~/work/out") is False
+    assert c.real_path_protected("~/work/in") is True

@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 from watchwire_mcp.select import parse_select
 
@@ -124,6 +125,14 @@ def bounded_search(pattern, text, timeout=None):
 KB_STORE_DIR_RE = r"kb-store(-[a-z0-9][a-z0-9.-]{0,62})?"
 
 
+def _fold(part):
+    """PART as a disk that ignores case and letter forms compares it: compatibility forms mapped, case folded
+    and invisible format characters dropped. lower() alone leaves the long s as it is and a full-width letter
+    full-width, and such a disk opens `.ssh` under either."""
+    folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", part).casefold())
+    return "".join(ch for ch in folded if unicodedata.category(ch) != "Cf")
+
+
 def kb_topic_file(path):
     """True only for one knowledge topic file, ~/.claude/kb-store[-<host>]/knowledge/<key>.md, with no glob, hidden name or tracker."""
     parts = path[2:].split("/")
@@ -147,35 +156,95 @@ def _protected(path):
     """True for a path under ~/ that a watch must never read: a secret directory, the macOS keychain
     directory, a glob that could reach a dot directory, or a key, certificate, vault, env, history or
     credential file."""
-    parts = path[2:].split("/")
-    lowered = [part.lower() for part in parts]
-    if not kb_topic_file(path) and any(part in PROTECTED_DIRS for part in lowered):
+    parts = [part for part in path[2:].split("/") if part not in ("", ".")]
+    if not parts:
+        return False
+    folded = [_fold(part) for part in parts]
+    if not kb_topic_file(path) and any(part in PROTECTED_DIRS for part in folded):
         return True
-    if any(a == "library" and b == "keychains" for a, b in zip(lowered, lowered[1:])):
+    if any(a == "library" and b == "keychains" for a, b in zip(folded, folded[1:])):
         return True
-    if any(part.startswith(".") and any(ch in part for ch in "*?[") for part in parts):
+    if any(fold.startswith(".") and any(ch in part for ch in "*?[") for part, fold in zip(parts, folded)):
         return True
-    last = lowered[-1]
-    return (last.endswith(PROTECTED_SUFFIXES) or last.startswith(PROTECTED_PREFIXES) or last.endswith(".env")
-            or last.endswith("_history") or last in PROTECTED_FILES)
+    return _protected_name(folded[-1])
+
+
+def _protected_name(name):
+    """True for a folded file name that is a key, certificate, vault, env, history or credential file, or a
+    copy kept under a longer name: `id_rsa.bak`, `.credentials.json.tmp`, `server.key.old`, `.netrc~`."""
+    pieces = [piece.rstrip("~") for piece in name.split(".")]
+    return (name.startswith(PROTECTED_PREFIXES + PROTECTED_FILES)
+            or any("." + piece in PROTECTED_SUFFIXES + (".env",) for piece in pieces[1:])
+            or any(piece.endswith("_history") for piece in pieces))
+
+
+def _below_home(real, home):
+    """REAL's parts below the home directory, or None when REAL is not under it. The disk decides: an
+    ancestor is home when it is the same directory, however the path to it is spelled."""
+    parts, here = [], real
+    while True:
+        parent, name = os.path.split(here)
+        if parent == here:
+            return None
+        parts.append(name)
+        try:
+            if os.path.samefile(parent, home):
+                return parts[::-1]
+        except OSError as exc:
+            log.debug("%s skipped %s", "_below_home", type(exc).__name__)
+        here = parent
+
+
+def _stored_names(parent, name):
+    """The names PARENT's own listing holds for the entry NAME opens. A disk that ignores letter forms
+    opens one entry under many spellings, and its listing holds the spelling it was saved under. The
+    answer is the typed name alone when it is plain ASCII (case is all a disk folds there, and _fold
+    knows case), when the listing cannot be read, or when nothing is there."""
+    if name.isascii():
+        return [name]
+    try:
+        want = os.lstat(os.path.join(parent, name))
+        with os.scandir(parent) as entries:
+            names = sorted(entry.name for entry in entries)
+    except OSError as exc:
+        log.debug("%s skipped %s", "_stored_names", type(exc).__name__)
+        return [name]
+    same = []
+    for other in names:
+        try:
+            got = os.lstat(os.path.join(parent, other))
+        except OSError as exc:
+            log.debug("%s skipped %s", "_stored_names entry", type(exc).__name__)
+            continue
+        if (got.st_dev, got.st_ino) == (want.st_dev, want.st_ino):
+            same.append(other)
+    return same or [name]
 
 
 def real_path_protected(path, allow_kb_topic=False, allow_timings=False):
     """True when PATH, a ~/ path or one glob match of it, resolves through symlinks to a protected
-    location under the home directory. The pusher asks this before every read. A path that resolves
-    outside home is judged by the operating system's own permissions, not here. A topic file reads as
-    protected unless the caller is a changed glob (allow_kb_topic), and a test timings file unless the
-    caller is a json_above check (allow_timings)."""
+    location under the home directory. The pusher asks this before every read. The disk decides what
+    PATH names, not its spelling: it is under home when an ancestor is the home directory itself, and each
+    part is judged under every name the disk stores it by as well as how it was typed. A path that resolves outside home
+    is judged by the operating system's own permissions, not here. A topic file reads as protected unless
+    the caller is a changed glob (allow_kb_topic), and a test timings file unless the caller is a json_above
+    check (allow_timings)."""
     home = os.path.realpath(os.path.expanduser("~"))
-    real = os.path.realpath(os.path.expanduser(path))
-    if not real.startswith(home + os.sep):
+    typed = _below_home(os.path.realpath(os.path.expanduser(path)), home)
+    if typed is None:
         return False
-    rel = "~/" + real[len(home) + 1:]
-    if not allow_kb_topic and kb_topic_file(rel):
-        return True
-    if allow_timings and timings_file(rel):
-        return False
-    return _protected(rel)
+    spellings, here = [typed], home
+    for index, part in enumerate(typed):
+        spellings += [typed[:index] + [name] + typed[index + 1:] for name in _stored_names(here, part)
+                      if name != part]
+        here = os.path.join(here, part)
+    for parts in spellings:
+        rel = "~/" + "/".join(parts)
+        if not allow_kb_topic and kb_topic_file(rel):
+            return True
+        if not (allow_timings and timings_file(rel)) and _protected(rel):
+            return True
+    return False
 
 
 def _scalar(value):

@@ -388,14 +388,46 @@ def test_the_unread_numbers_in_the_documents_are_the_code_values():
     assert "Default %d, set in the pusher config" % count in read("docs", "glossary.md")
     for skill in ("watching", "claude-accounts"):
         assert "only after %d unread cycles in a row" % count in read("watchwire_mcp", "skills", skill, "SKILL.md")
+    assert "reads down only after %d unread cycles in a row" % count in read("docs", "architecture.md")
+    assert "Exit %d means the probe could not read its state" % watch_push.PROBE_UNREAD in read("docs", "reference.md")
     assert "a check stayed unread <n> cycles in a row; reported false" in read("docs", "operators-guide.md")
     assert "a check stayed unread %d cycles in a row; reported false" in read("pusher", "watch_push.py")
 
 
+def test_the_held_exit_code_in_the_documents_is_the_one_the_pusher_and_the_probe_use():
+    import sys
+    sys.path.insert(0, os.path.join(APP_DIR, "pusher"))
+    import watch_push
+    held = watch_push.PROBE_HELD
+    assert "HEALTHY, UNHEALTHY, FAILED, NOT_JUDGED = 0, 1, 2, %d\n" % held in read(
+        "pusher", "probes", "account_probes.py")
+    assert "2 usage error or failed read, %d not judged (only with --failed-read-ok)" % held in read(
+        "pusher", "probes", "account_probes.py")
+    reference = read("docs", "reference.md")
+    assert "Exit %d means the probe chose not to judge" % held in reference
+    assert "exit %d is held at its last value with no limit, and any other exit is false" % held in reference
+    assert "A probe that exits %d is held the same way and is not counted here" % held in reference
+    guide = read("docs", "operators-guide.md")
+    assert "Exit %d comes only with `--failed-read-ok`, and means not judged." % held in guide
+    assert "The probe then exits %d, and the pusher keeps the check at its last verdict" % held in guide
+    assert "Exit %d is held with no limit and never counts toward that number." % held in guide
+    assert "A probe that exits %d asks for the same hold with no limit" % held in guide
+    assert "exit %d holds its last value with no limit" % held in read("docs", "glossary.md")
+    assert "A probe that exits %d is not this case" % held in read("docs", "troubleshooting.md")
+    accounts = read("watchwire_mcp", "skills", "claude-accounts", "SKILL.md")
+    assert "The probe then exits %d, the reason line ends \"not judged\"" % held in accounts
+    assert "Exit %d is not judged." % held in accounts
+    assert "Exit %d is held with no limit" % held in accounts
+    assert "Exit %d means not judged: the last value is held with no limit." % held in read(
+        "watchwire_mcp", "skills", "watching", "SKILL.md")
+
+
 def test_the_dry_run_words_in_the_documents_are_the_ones_the_pusher_prints():
     source = read("pusher", "watch_push.py")
-    assert '"unread" if ok is None else "true" if ok else "false"' in source
+    assert '"unread" if ok is None else "held" if ok is HELD else' in source
+    assert '"true" if ok else "false"))' in source
     for doc in ("docs/reference.md", "docs/install-guide.md"):
         text = read(*doc.split("/"))
-        assert "`name true`, `name false` or `name unread`" in text, doc
+        assert "`name true`, `name false`, `name unread` or `name held`" in text, doc
         assert "`name true` or `name false`" not in text, doc
+        assert "`name false` or `name unread`" not in text, doc

@@ -125,6 +125,10 @@ def test_process_ps_failure_is_unread():
     assert watch_push.process("x", run=lambda a, **k: done(1, "4242 x\n")) is None
 
 
+def test_a_ps_ended_by_a_signal_is_unread():
+    assert watch_push.process("x", run=lambda a, **k: done(-9, "")) is None
+
+
 def test_heartbeat_true_false_and_missing(tmp_path):
     path = tmp_path / "hb.json"
     path.write_text("{}")
@@ -675,8 +679,9 @@ def test_probe_is_unread_on_timeout_and_on_oserror():
     assert watch_push.probe(["/bin/x"], run=missing) is None
 
 
-@pytest.mark.parametrize("code,expected", [(0, True), (1, False), (2, None), (3, False), (127, False), (-9, False)])
-def test_probe_reads_exit_two_alone_as_unread(code, expected):
+@pytest.mark.parametrize("code,expected", [(0, True), (1, False), (2, None), (3, watch_push.HELD), (4, False),
+                                           (127, False), (-9, False)])
+def test_probe_reads_exit_two_alone_as_unread_and_exit_three_alone_as_held(code, expected):
     assert watch_push.probe(["/bin/x"], run=lambda argv, **kw: done(code)) is expected
 
 
@@ -1117,6 +1122,63 @@ def test_a_probe_that_exits_two_is_held_and_one_that_exits_one_is_down():
     assert reports == [{"up": True}] * 5 + [{"up": False}]
 
 
+def exits(*codes):
+    """One runner per exit code, for a probe check."""
+    return [lambda argv, code=code, **kw: done(code) for code in codes]
+
+
+def test_a_probe_that_exits_three_keeps_its_last_verdict_however_long_it_lasts():
+    state = state_with(PROBE)
+    assert cycles(state, exits(0, *[3] * 9), probes=PROBES) == [{"up": True}] * 10
+    assert state["unread"] == {} and state["fails"] == {"up": 0}
+    assert cycles(state_with(PROBE), exits(0, 1, 1, *[3] * 7), probes=PROBES) == (
+        [{"up": True}] * 2 + [{"up": False}] * 8)
+    assert cycles(state_with(PROBE), exits(*[3] * 7), probes=PROBES) == [{}] * 7
+
+
+def test_a_held_cycle_neither_adds_to_the_unread_count_nor_clears_it():
+    state = state_with(PROBE)
+    reports = cycles(state, exits(0, 2, 2, 3, 2, 2, 2), probes=PROBES)
+    assert reports == [{"up": True}] * 6 + [{"up": False}]
+    assert state["unread"] == {"up": 5}
+
+
+def test_a_check_reported_false_as_unread_stays_false_while_held():
+    reports = cycles(state_with(PROBE), exits(0, *[2] * 5, 3, 3), probes=PROBES)
+    assert reports == [{"up": True}] * 5 + [{"up": False}] * 3
+
+
+def test_a_check_down_as_unread_stays_down_on_a_read_that_misses():
+    down = [{"up": True}] * 5 + [{"up": False}]
+    state = state_with(PROBE)
+    assert cycles(state, exits(0, *[2] * 5), probes=PROBES) == down
+    assert state["fails"] == {"up": config()["bad_checks"]}
+    assert cycles(state, exits(1, 1), probes=PROBES) == [{"up": False}] * 2
+    assert cycles(state_with(PROBE), exits(0, *[2] * 5, 3, 1), probes=PROBES) == down + [{"up": False}] * 2
+    assert cycles(state_with(PROBE), exits(*[2] * 5, 1), probes=PROBES) == [{}] * 4 + [{"up": False}] * 2
+
+
+def test_a_check_down_as_unread_comes_back_only_on_a_read_that_passes():
+    reports = cycles(state_with(PROBE), exits(0, *[2] * 5, 0, 1, 1), probes=PROBES)
+    assert reports == [{"up": True}] * 5 + [{"up": False}, {"up": True}, {"up": True}, {"up": False}]
+
+
+def test_a_tmux_ended_by_a_signal_is_unread():
+    killed = lambda args, **kw: done(-9)  # noqa: E731
+    assert watch_push.tmux_session("agent-a", run=killed) is None
+    assert cycles(state_with(tmux("agent-a")), [run_ok, killed, killed, killed]) == [{"agent-a": True}] * 4
+
+
+def test_a_held_cycle_between_two_misses_neither_counts_nor_resets():
+    assert cycles(state_with(PROBE), exits(0, 1, 3, 1), probes=PROBES) == [{"up": True}] * 3 + [{"up": False}]
+
+
+def test_dry_run_prints_held_for_a_probe_that_asked_to_be_held(capsys):
+    watch_push.dry_run([PROBE], run=exits(3)[0], probes=PROBES)
+    assert capsys.readouterr().out == "up held\n"
+    assert (watch_push.PROBE_UNREAD, watch_push.PROBE_HELD) == (2, 3)
+
+
 def test_a_name_leaving_the_list_drops_its_unread_count():
     state = state_with(PROC, tmux("gone"))
     state["unread"] = {"gone": 3, "engine": 1}
@@ -1191,6 +1253,80 @@ def test_open_regular_reads_a_file_and_refuses_a_folder_and_a_pipe(tmp_path):
     os.mkfifo(str(tmp_path / "p"))
     with pytest.raises(OSError, match="not a regular file"):
         within(5, lambda: watch_push.open_regular(str(tmp_path / "p")))
+
+
+def test_open_regular_refuses_a_device():
+    with pytest.raises(OSError, match="not a regular file"):
+        watch_push.open_regular(os.devnull)
+
+
+def test_open_regular_closes_what_it_refuses(monkeypatch):
+    closed, close = [], os.close
+    monkeypatch.setattr(watch_push.os, "close", lambda fd: (closed.append(fd), close(fd)))
+    with pytest.raises(OSError, match="not a regular file"):
+        watch_push.open_regular(os.devnull)
+    monkeypatch.undo()
+    assert len(closed) == 1
+    with pytest.raises(OSError):
+        os.fstat(closed[0])
+
+
+def test_a_refused_check_is_logged_without_its_name(caplog):
+    with caplog.at_level("WARNING", logger="watch_push"):
+        watch_push.accept_checks([{"name": "made-up-project", "kind": "log_match", "path": "~/.ssh/id_x", "regex": "a"},
+                                  {"name": "other-thing", "kind": "process"}, "not-a-check"])
+    assert [record.getMessage() for record in caplog.records] == [
+        "check refused, reported false: check path reads a protected location",
+        "check refused, reported false: check missing key: match",
+        "check refused, reported false: check must be a JSON object"]
+
+
+def open_folder(tmp_path, monkeypatch, home="home"):
+    """A cache folder an older pusher left open to other users, with a home folder beside it."""
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home").chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path / home))
+    folder = tmp_path / "cache"
+    folder.mkdir()
+    folder.chmod(0o755)
+    return folder
+
+
+def mode_of(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def test_a_cache_folder_that_is_already_there_is_closed_to_other_users(tmp_path, monkeypatch):
+    folder = open_folder(tmp_path, monkeypatch)
+    watch_push.save_checks(str(folder / "checks.json"), [])
+    assert mode_of(folder) == 0o700 and (folder / "checks.json").exists()
+
+
+def test_the_home_folder_keeps_its_mode_when_the_cache_is_kept_in_it(tmp_path, monkeypatch):
+    open_folder(tmp_path, monkeypatch)
+    watch_push.save_checks("~/checks.json", [])
+    assert mode_of(tmp_path / "home") == 0o755 and (tmp_path / "home" / "checks.json").exists()
+
+
+def test_a_cache_folder_the_pusher_makes_is_never_open_even_for_a_moment(tmp_path, monkeypatch):
+    monkeypatch.setattr(watch_push.os, "chmod", lambda path, mode: None)
+    cache = tmp_path / "made" / "checks.json"
+    watch_push.save_checks(str(cache), [])
+    assert mode_of(cache.parent) == 0o700 and cache.exists()
+
+
+def test_a_cache_folder_of_another_user_keeps_its_mode(tmp_path, monkeypatch):
+    folder = open_folder(tmp_path, monkeypatch)
+    uid = os.getuid()
+    monkeypatch.setattr(watch_push.os, "getuid", lambda: uid + 1)
+    watch_push.save_checks(str(folder / "checks.json"), [])
+    assert mode_of(folder) == 0o755 and (folder / "checks.json").exists()
+
+
+def test_a_cache_folder_is_closed_when_there_is_no_home_folder(tmp_path, monkeypatch):
+    folder = open_folder(tmp_path, monkeypatch, home="no-such-home")
+    watch_push.save_checks(str(folder / "checks.json"), [])
+    assert mode_of(folder) == 0o700 and (folder / "checks.json").exists()
 
 
 def test_the_check_cache_folder_is_made_private(tmp_path):
