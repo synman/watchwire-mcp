@@ -1484,6 +1484,10 @@ def test_slow_probe_thread_does_not_hold_up_the_http_app(store, monkeypatch):
     from watchwire_mcp.adapters import http_probe
 
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", WATCH_HOST)
+    # This pattern never ends, so the worker waits the whole limit. 3 s outlasts the request it must not hold up.
+    from watchwire_mcp import checks
+
+    monkeypatch.setattr(checks, "REGEX_TIMEOUT", 3.0)
     app = server.build_http_app(server.build_server(store), server.AdminTokenGate(TOKEN_HASH),
                                 None)
     worker = threading.Thread(target=http_probe.extract,
