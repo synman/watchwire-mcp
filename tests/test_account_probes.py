@@ -1,0 +1,246 @@
+import datetime
+import importlib.util
+import json
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "pusher" / "probes" / "account_probes.py"
+spec = importlib.util.spec_from_file_location("account_probes", SCRIPT)
+ap = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ap)
+
+CSWAP = "/fake/bin/cswap"
+NOW = 1000.0
+NOW_DATE = datetime.datetime(2026, 12, 24, tzinfo=datetime.timezone.utc).timestamp()
+LIST = ("list", "--json")
+THRESHOLD = ("config", "get", "autoswitch.threshold")
+WEEKLY = ("config", "get", "autoswitch.weeklyThreshold")
+MODEL = ("config", "get", "autoswitch.model")
+SPENT = {"fiveHour": {"pct": 99.0}}
+SEVEN_FALSE = {"fiveHour": {"pct": 10.0},
+               "sevenDay": {"pct": 59.0, "willLastToReset": False, "projectedExhaustionAt": "2026-12-26T11:25:36Z"}}
+SCOPED_FALSE = {"sevenDay": {"pct": 20.0, "willLastToReset": True},
+                "scoped": [{"name": "Fable", "pct": 80.0, "willLastToReset": False,
+                            "projectedExhaustionAt": "2026-12-25T08:48:08Z"}]}
+
+
+def seven(pct):
+    return {"fiveHour": {"pct": 10.0}, "sevenDay": {"pct": pct}}
+
+
+def scoped_usage(pct, name="Fable"):
+    return {"fiveHour": {"pct": 10.0}, "sevenDay": {"pct": 20.0}, "scoped": [{"name": name, "pct": pct}]}
+
+
+class FakeCswap:
+    """Answers cswap argv by the arguments after the program; a reply is (returncode, stdout) or an exception."""
+
+    def __init__(self, replies):
+        self.replies, self.calls = replies, []
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append((argv, kwargs))
+        reply = self.replies[tuple(argv[1:])]
+        if isinstance(reply, BaseException):
+            raise reply
+        return subprocess.CompletedProcess(argv, *reply, "")
+
+
+def listing(*accounts, active=1, schema=1):
+    return json.dumps({"schemaVersion": schema, "activeAccountNumber": active, "accounts": list(accounts)})
+
+
+def acct(number, *, usage=None, age=24.4, status="ok", login=None):
+    if usage is None:
+        usage = {"fiveHour": {"pct": 10.0}, "sevenDay": {"pct": 20.0, "willLastToReset": True}}
+    row = {"number": number, "usageStatus": status, "usageAgeSeconds": age, "usage": usage,
+           "email": "test@example.com", "organization": {"name": "Example Org", "id": "org-0001"}}
+    if login:
+        row["loginExpiresAt"] = login
+    return row
+
+
+def cswap(*accounts, active=1, threshold="90", weekly="(none)", model="(none)", list_reply=None):
+    return FakeCswap({LIST: list_reply or (0, listing(*accounts, active=active)),
+                      THRESHOLD: (0, threshold + "\n"), WEEKLY: (0, weekly + "\n"),
+                      MODEL: (0, model + "\n")})
+
+
+def probe(capsys, fake, *argv, now=NOW):
+    code = ap.main(["--cswap", CSWAP, *argv], run=fake, now=lambda: now)
+    return code, capsys.readouterr().out
+
+
+READY_PAIR = [acct(1), acct(2)]
+
+
+@pytest.mark.parametrize("accounts,number,before,code,after", [
+    pytest.param(READY_PAIR, "1", '{"since": 300}', 0, None, id="active-clears"),
+    pytest.param([acct(1), acct(2, usage={"fiveHour": {"pct": 95.0}})], "2", '{"since": 300}', 0, None,
+                 id="not-ready-clears"),
+    pytest.param(READY_PAIR, "2", None, 0, {"since": NOW}, id="first-ready-writes"),
+    pytest.param(READY_PAIR, "2", "garbage", 0, {"since": NOW}, id="unreadable-rewritten"),
+    pytest.param(READY_PAIR, "2", '{"since": true}', 0, {"since": NOW}, id="no-number-rewritten"),
+    pytest.param(READY_PAIR, "2", '{"since": 400}', 0, {"since": 400}, id="within-window-kept"),
+    pytest.param(READY_PAIR, "2", '{"since": 300}', 1, {"since": 300}, id="past-window-kept"),
+    pytest.param(READY_PAIR, "9", '{"since": 300}', 2, {"since": 300}, id="missing-untouched"),
+    pytest.param([acct(1), acct(2, age=9999)], "2", '{"since": 300}', 2, {"since": 300}, id="stale-untouched"),
+])
+def test_return_on_time_state_table(tmp_path, capsys, accounts, number, before, code, after):
+    path = tmp_path / "state" / "ready.json"
+    if before is not None:
+        path.parent.mkdir(parents=True)
+        path.write_text(before)
+    got, _ = probe(capsys, cswap(*accounts), "return-on-time", number, "10", str(path))
+    assert got == code
+    if after is None:
+        assert not path.exists()
+    else:
+        assert json.loads(path.read_text()) == after
+    if after == {"since": NOW}:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_return_on_time_counted_scoped_row_clears_stamp(tmp_path, capsys):
+    path = tmp_path / "state" / "ready.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"since": 300}')
+    fake = cswap(acct(1), acct(2, usage=scoped_usage(99.0)), model="fable")
+    code, out = probe(capsys, fake, "return-on-time", "2", "10", str(path))
+    assert code == 0 and "not ready" in out and not path.exists()
+
+
+def test_on_account_reason_prints_whole_number(capsys):
+    _, out = probe(capsys, cswap(acct(1)), "on-account", "1")
+    assert out == "account 1 is active\n"
+
+
+@pytest.mark.parametrize("number,code", [("1", 0), ("2", 1), ("9", 2)])
+def test_on_account(capsys, number, code):
+    got, _ = probe(capsys, cswap(acct(1), acct(2)), "on-account", number)
+    assert got == code
+
+
+@pytest.mark.parametrize("accounts,kwargs,code", [
+    ((acct(1, usage=SPENT), acct(2)), {}, 0),
+    ((acct(1, usage=SPENT), acct(2, usage=SPENT)), {}, 1),
+    ((acct(1, usage=SPENT), acct(2, age=9999)), {}, 2),
+    ((acct(1, usage=SPENT), acct(2, usage={"sevenDay": {"pct": 20.0}})), {}, 0),
+    ((acct(1, usage={"fiveHour": {"pct": 90.0}}),), {}, 1),
+    ((acct(1, usage=seven(60.0)),), {"weekly": "50"}, 1),
+    ((acct(1, usage=seven(60.0)),), {"weekly": "70"}, 0),
+    ((acct(1, usage=seven(60.0)),), {"threshold": "50"}, 1),
+    ((acct(1, usage=seven(40.0)),), {"threshold": "50"}, 0),
+    ((acct(1, usage=scoped_usage(99.0)),), {"model": "(none)"}, 0),
+    ((acct(1, usage=scoped_usage(99.0)),), {"model": "all"}, 1),
+    ((acct(1, usage=scoped_usage(99.0)),), {"model": "fable"}, 1),
+    ((acct(1, usage=scoped_usage(99.0, "Fable")),), {"model": "other"}, 0),
+    ((acct(1, usage=scoped_usage(90.0)),), {"model": "fable"}, 1),
+    ((acct(1, status="stale"),), {}, 1),
+], ids=["one-ready", "all-spent", "stale-none-ready", "no-five-hour-row", "equal-to-line",
+        "weekly-line-judges", "weekly-line-clears", "none-weekly-uses-five-hour", "none-weekly-clears",
+        "model-none-ignores-scoped", "model-all-counts-scoped", "model-name-counts-scoped",
+        "model-other-ignores-scoped", "scoped-equal-to-weekly-not-ready", "status-not-ok-not-ready"])
+def test_capacity(capsys, accounts, kwargs, code):
+    got, _ = probe(capsys, cswap(*accounts, **kwargs), "capacity")
+    assert got == code
+
+
+def test_models_option_replaces_config_read(capsys):
+    fake = cswap(acct(1, usage=scoped_usage(99.0)))
+    code, _ = probe(capsys, fake, "capacity", "--models", "all")
+    assert code == 1
+    assert not any(tuple(argv[1:]) == MODEL for argv, _ in fake.calls)
+    fake = cswap(acct(1, usage=scoped_usage(99.0)))
+    probe(capsys, fake, "capacity")
+    assert any(tuple(argv[1:]) == MODEL for argv, _ in fake.calls)
+
+
+def test_line_options_override_config(capsys):
+    assert probe(capsys, cswap(acct(1, usage={"fiveHour": {"pct": 60.0}})), "capacity", "--line", "50")[0] == 1
+    assert probe(capsys, cswap(acct(1, usage=seven(60.0))), "capacity", "--weekly-line", "50")[0] == 1
+
+
+@pytest.mark.parametrize("max_age,code", [("50", 2), ("200", 0)])
+def test_max_age_decides_freshness(capsys, max_age, code):
+    got, _ = probe(capsys, cswap(acct(1, age=100)), "capacity", "--max-age", max_age)
+    assert got == code
+
+
+@pytest.mark.parametrize("accounts,code", [
+    ([acct(1, login="2027-01-10T02:17:52Z"), acct(2)], 0),
+    ([acct(1), acct(2, status="stale")], 1),
+    ([acct(1, login="2026-12-28T00:00:00Z")], 1),
+    ([acct(1, login="next tuesday")], 2),
+    ([acct(1)], 0),
+], ids=["all-fine", "status-not-ok", "login-inside-window", "login-unparseable", "no-login-passes"])
+def test_healthy(capsys, accounts, code):
+    got, _ = probe(capsys, cswap(*accounts), "healthy", "7", now=NOW_DATE)
+    assert got == code
+
+
+@pytest.mark.parametrize("accounts,args,code", [
+    ([acct(1, usage=SEVEN_FALSE)], [], 1),
+    ([acct(1)], [], 0),
+    ([acct(1, usage={"fiveHour": {"pct": 10.0}})], [], 0),
+    ([acct(1, usage=SCOPED_FALSE)], ["fable"], 1),
+    ([acct(1, usage=SCOPED_FALSE)], ["Other"], 0),
+    ([acct(1, usage=SEVEN_FALSE)], ["Fable"], 0),
+    ([acct(1, age=9999)], [], 2),
+    ([acct(1, usage={"sevenDay": {"pct": 0.0}})], [], 0),
+], ids=["weekly-false", "weekly-true", "weekly-absent", "named-row-ignores-case", "named-row-absent",
+        "named-ignores-weekly", "stale-active", "weekly-with-no-projection"])
+def test_will_last(capsys, accounts, args, code):
+    got, _ = probe(capsys, cswap(*accounts), "will-last", *args)
+    assert got == code
+
+
+BOOL_PCT = listing(acct(1, usage={"fiveHour": {"pct": True}}))
+READ_FAILURES = [
+    pytest.param((1, ""), id="nonzero-exit"),
+    pytest.param(subprocess.TimeoutExpired(cmd="cswap", timeout=20), id="timeout"),
+    pytest.param(OSError("no cswap"), id="oserror"),
+    pytest.param((0, "not json"), id="not-json"),
+    pytest.param((0, listing(acct(1), schema=2)), id="schema-2"),
+    pytest.param((0, json.dumps({"schemaVersion": 1, "activeAccountNumber": 1, "accounts": {}})),
+                 id="accounts-not-list"),
+    pytest.param((0, BOOL_PCT), id="bool-pct"),
+]
+
+
+@pytest.mark.parametrize("reply", READ_FAILURES)
+def test_read_failures_exit_two(capsys, reply):
+    code, out = probe(capsys, cswap(list_reply=reply), "capacity")
+    assert code == 2 and out.startswith("read failed")
+
+
+@pytest.mark.parametrize("argv", [
+    ["on-account", "1"],
+    ["return-on-time", "2", "10", "PATH"],
+    ["capacity"],
+    ["healthy", "7"],
+    ["will-last"],
+])
+def test_reason_is_one_line_without_email_or_organisation(argv, tmp_path, capsys):
+    fake = cswap(acct(1, login="2027-01-10T02:17:52Z"), acct(2, usage=SPENT, login="2027-01-10T02:17:52Z"))
+    args = [str(tmp_path / "ready.json") if arg == "PATH" else arg for arg in argv]
+    _, out = probe(capsys, fake, *args, now=NOW_DATE)
+    assert len(out.splitlines()) == 1
+    for banned in ("@", "Example Org", "org-0001"):
+        assert banned not in out
+
+
+@pytest.mark.parametrize("argv", [
+    [], ["bogus"], ["on-account"], ["on-account", "x"], ["on-account", "2.5"], ["on-account", "0"],
+    ["return-on-time", "1", "x", "p"], ["return-on-time", "0", "10", "p"], ["return-on-time", "1", "10"],
+    ["healthy", "-1"], ["capacity", "--line", "0"], ["capacity", "--line", "abc"], ["capacity", "--line"],
+    ["capacity", "--max-age", "-1"], ["capacity", "--models"], ["will-last", "a", "b"], ["capacity", "--nope"],
+])
+def test_usage_errors_exit_two_without_reading(argv, capsys):
+    fake = FakeCswap({})
+    assert ap.main(["--cswap", CSWAP, *argv], run=fake, now=lambda: NOW) == 2
+    assert fake.calls == []
+    assert "usage" in capsys.readouterr().err
