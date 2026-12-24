@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -136,7 +137,24 @@ def test_eight_threads_adding_one_id_store_one_row(store):
     assert len(store.list(OWNER, state="all")) == 1
 
 
-def test_two_process_adds_cannot_define_one_check_two_ways(store):
+def test_two_process_adds_cannot_define_one_check_two_ways(store, monkeypatch):
+    # The first add waits inside its checked step until the second add has entered it, so the overlap is forced.
+    calls = {}
+    both_locked = threading.Event()
+    real_check = server._check_process_target
+
+    def gated_check(target, store_):
+        # watch_add runs the check twice; the second run is the one the lock guards.
+        me = threading.get_ident()
+        calls[me] = calls.get(me, 0) + 1
+        if calls[me] == 2:
+            if sum(1 for count in calls.values() if count >= 2) == 2:
+                both_locked.set()
+            else:
+                both_locked.wait(1)
+        return real_check(target, store_)
+
+    monkeypatch.setattr(server, "_check_process_target", gated_check)
     add = raw(server.build_server(store), "watch_add")
 
     def work(i):
@@ -150,6 +168,47 @@ def test_two_process_adds_cannot_define_one_check_two_ways(store):
     assert isinstance(refused, ValueError)
     assert "already defined differently" in str(refused)
     assert len(store.list(OWNER, state="all")) == 1
+
+
+@pytest.fixture
+def debug_logging(caplog):
+    """The log as WATCHWIRE_LOG_LEVEL=DEBUG leaves it, with the library levels put back after."""
+    from watchwire_mcp import config
+    loggers = [logging.getLogger(name) for name in config.CHATTY_LIBRARIES]
+    before = [logger.level for logger in loggers]
+    config.quiet_libraries(logging.DEBUG)
+    caplog.set_level(logging.DEBUG)
+    yield caplog
+    for logger, level in zip(loggers, before):
+        logger.setLevel(level)
+
+
+def test_a_tool_crash_is_logged_by_type_only_on_both_sdks(live, monkeypatch, debug_logging):
+    caplog = debug_logging
+
+    def crash(self, *args, **kwargs):
+        raise sqlite3.OperationalError("PLANTEDMARK locked")
+
+    monkeypatch.setattr(Store, "list", crash)
+    call_over_http(live, "watch_list", {"owner": OWNER})
+    formatter = logging.Formatter()
+    lines = [formatter.format(record) for record in caplog.records]
+    assert not any("PLANTEDMARK" in line for line in lines)
+    assert any("tool watch_list failed error=OperationalError" in line for line in lines)
+    if sdk.SDK_MAJOR == 2:
+        assert any(record.name == "mcp.server.mcpserver.server" and "watch_list" in record.getMessage()
+                   for record in caplog.records), "the SDK's own crash line must reach the log"
+
+
+def test_instructions_name_the_skill_only_where_it_is_served(monkeypatch):
+    monkeypatch.setattr(sdk, "skills_served", lambda: True)
+    assert "see the watching skill" in server.instructions()
+    assert server.SKILL_FALLBACK in server.instructions()
+    monkeypatch.setattr(sdk, "skills_served", lambda: False)
+    text = server.instructions()
+    assert "skill://" not in text and "watching skill" not in text
+    assert text.endswith("This server serves no skill here; watch_sources gives each target shape.")
+    assert len(text) <= 2048
 
 
 def test_two_confirmed_removes_of_one_watch(store):
@@ -251,7 +310,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.3.3"
+    assert sdk_names.server_version(mcp) == "0.3.4"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]

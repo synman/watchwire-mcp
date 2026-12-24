@@ -393,3 +393,29 @@ def test_main_loads_secret_files_before_taking_secrets(monkeypatch):
     with pytest.raises(Stop):
         server.main()
     assert calls == ["setup_logging", "load_secret_files", "take_secrets"]
+
+
+def test_debug_level_never_opens_the_libraries_that_log_bodies(monkeypatch):
+    loggers = [logging.getLogger(name) for name in config.CHATTY_LIBRARIES]
+    before = [logger.level for logger in loggers]
+    try:
+        config.quiet_libraries(logging.DEBUG)
+        assert config.CHATTY_LIBRARIES == ("mcp", "sse_starlette")
+        assert logging.getLogger("sse_starlette.sse").getEffectiveLevel() == logging.INFO
+        assert logging.getLogger("mcp.server.streamable_http").getEffectiveLevel() == logging.INFO
+        config.quiet_libraries(logging.ERROR)
+        assert logging.getLogger("mcp.client").getEffectiveLevel() == logging.ERROR
+    finally:
+        for logger, level in zip(loggers, before):
+            logger.setLevel(level)
+
+
+def test_setup_logging_holds_the_libraries_at_the_level_it_read(monkeypatch):
+    seen = []
+    monkeypatch.setattr(config, "_configured", False)
+    monkeypatch.setenv("WATCHWIRE_LOG_LEVEL", "debug")
+    monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
+    monkeypatch.setattr(config, "quiet_libraries", seen.append)
+    config.setup_logging()
+    assert seen == [logging.DEBUG]
+

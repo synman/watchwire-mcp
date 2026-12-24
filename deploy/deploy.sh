@@ -151,7 +151,7 @@ git -C "$APP" diff --quiet "$SHA" -- deploy/ \
 echo "    HEAD $SHA, server version $VERSION"
 
 step "remote: the shared venv imports what the server needs (read only)"
-remote '"$HOME/$1" -c "import mcp, uvicorn, starlette, pydantic; print(\"    imports ok\")"' "$REMOTE_PY"
+remote '"$HOME/$1" -c "import mcp, uvicorn, starlette, pydantic, yaml, importlib.metadata as m; print(\"    imports ok, mcp \" + m.version(\"mcp\"))"' "$REMOTE_PY"
 
 step "remote: is $UNIT installed, what is-active says, and which commit is deployed"
 STATE="$(remote 'unit="$1"; app="$2"

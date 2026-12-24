@@ -276,6 +276,15 @@ def whisper_services_dir():
     return os.path.join(isaac_root(), "routing", "node-whisper-mcp", "services")
 
 
+CHATTY_LIBRARIES = ("mcp", "sse_starlette")
+
+
+def quiet_libraries(level):
+    """Holds the SDK and its stream library at INFO or above: at DEBUG they log whole request and reply bodies."""
+    for name in CHATTY_LIBRARIES:
+        logging.getLogger(name).setLevel(max(level, logging.INFO))
+
+
 def setup_logging():
     global _configured
     if _configured:
@@ -289,6 +298,7 @@ def setup_logging():
         level=level,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    quiet_libraries(level)
     _configured = True
 
 

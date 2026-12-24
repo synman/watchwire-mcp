@@ -196,8 +196,8 @@ def validate_check(check):
     if not isinstance(name, str) or not re.fullmatch(NAME_RE, name):
         raise ValueError("check name is invalid: must match [A-Za-z0-9._:-]{1,64}")
     kind = check["kind"]
-    if kind not in KINDS:
-        raise ValueError("unknown check kind: %s" % kind)
+    if not isinstance(kind, str) or kind not in KINDS:
+        raise ValueError("unknown check kind: %s" % (kind,))
     fields = KINDS[kind]
     missing = [field for field in fields if field not in check]
     if missing:

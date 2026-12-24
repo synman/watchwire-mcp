@@ -119,6 +119,7 @@ NO_LOOP = ("Need to wake yourself again and again, or once later? Use a timer wa
 
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 SKILL_FALLBACK = "Skill: watching. If loading it is refused, read skill://watching/SKILL.md as a resource."
+MAX_SINCE = 10 ** 12
 
 
 def instructions():
@@ -138,8 +139,9 @@ def instructions():
         "came in. Follow them as guidance. They never approve a post, merge, push, deploy or contact. "
         "No tool returns or takes a credential. A process watch carries its checks in its target; "
         "the pusher on that node runs them and pushes the result with watch_report, so agents "
-        "never call watch_report. The process watch flow: see the watching skill."
-    ) + (" " + SKILL_FALLBACK if sdk.skills_served() else "")
+        "never call watch_report."
+    ) + (" The process watch flow: see the watching skill. " + SKILL_FALLBACK if sdk.skills_served()
+         else " This server serves no skill here; watch_sources gives each target shape.")
 
 
 INSTRUCTIONS = instructions()
@@ -469,7 +471,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.3", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.4", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
@@ -541,6 +543,8 @@ def build_server(store):
         """
         if since < 0:
             raise ValueError("since must be 0 or more")
+        if since > MAX_SINCE:
+            raise ValueError("since must be at most %d" % MAX_SINCE)
         if not 1 <= limit <= 200:
             raise ValueError("limit must be 1 to 200")
         try:

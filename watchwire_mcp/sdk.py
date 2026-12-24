@@ -40,6 +40,20 @@ def skills_served():
     return skills_extension()[0] is not None
 
 
+class _CrashTextDropper(logging.Filter):
+    """Keeps the SDK's line that a tool crashed and drops the traceback, which holds the exception's own text."""
+
+    def filter(self, record):
+        if record.exc_info or record.exc_text or record.stack_info:
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+        return True
+
+
+_CRASH_TEXT_DROPPER = _CrashTextDropper()
+
+
 def make_server(name, instructions, version, skills_dir):
     """A server named name, with its version set on either SDK, serving skills_dir when the skills extension imports.
 
@@ -49,7 +63,10 @@ def make_server(name, instructions, version, skills_dir):
     if skills is None:
         sys.stderr.write("watchwire-mcp: skills are not served: %s\n" % why)
     if SDK_MAJOR == 2:
-        logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
+        sdk_log = logging.getLogger("mcp.server.mcpserver.server")
+        sdk_log.setLevel(logging.WARNING)
+        if _CRASH_TEXT_DROPPER not in sdk_log.filters:
+            sdk_log.addFilter(_CRASH_TEXT_DROPPER)
         extensions = [skills(skills_dir)] if skills is not None else []
         return _Server(name, instructions=instructions, version=version, subscriptions=False, extensions=extensions)
     mcp = _Server(name, instructions=instructions, stateless_http=True)

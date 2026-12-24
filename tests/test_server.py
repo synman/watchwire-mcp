@@ -246,6 +246,23 @@ def test_watch_events_refusals(store, mcp):
         events("e2", limit=0)
     with pytest.raises(ValueError, match=exact("limit must be 1 to 200")):
         events("e2", limit=201)
+    with pytest.raises(ValueError, match=exact("since must be at most %d" % server.MAX_SINCE)):
+        events("e2", since=10 ** 30)
+
+
+def test_watch_add_refuses_days_out_of_range_by_name(store, mcp):
+    add = tool(mcp, "watch_add")
+    for days in (1e308, 3651, 0):
+        with pytest.raises(ValueError, match="^days must be a positive number of at most 3650: "):
+            add(watch_id="d1", source="jira", target={"key": "X-1"}, owner=OWNER_A, days=days, confirmed=True)
+    assert store.list(OWNER_A, state="all") == []
+
+
+def test_watch_add_refuses_a_check_kind_that_is_not_text(store, mcp):
+    add = tool(mcp, "watch_add")
+    with pytest.raises(ValueError, match="^unknown check kind: \\['x'\\]$"):
+        add(watch_id="k1", source="process", target={"node": "node-a", "checks": [
+            {"name": "x", "kind": ["x"]}]}, owner=OWNER_A, confirmed=True)
 
 
 def test_watch_add_preview_changes_nothing(store, mcp):
@@ -668,7 +685,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.3.3"
+    assert sdk_names.server_version(mcp) == "0.3.4"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -934,7 +951,13 @@ INSTRUCTIONS_TEXT = (
 def test_texts_name_the_served_hosts(store):
     assert server.node_error() == "node must be node-a or node-b"
     assert server.owner_help() == OWNER_TEXT
-    assert server.instructions() == INSTRUCTIONS_TEXT + (" " + server.SKILL_FALLBACK if sdk.skills_served() else "")
+    flow = " The process watch flow: see the watching skill."
+    assert INSTRUCTIONS_TEXT.endswith(flow)
+    if sdk.skills_served():
+        assert server.instructions() == INSTRUCTIONS_TEXT + " " + server.SKILL_FALLBACK
+    else:
+        assert server.instructions() == (INSTRUCTIONS_TEXT[:-len(flow)]
+                                         + " This server serves no skill here; watch_sources gives each target shape.")
     mcp = server.build_server(store)
     assert "node (node-a or node-b)" in mcp._tool_manager.get_tool("watch_add").description
     report = mcp._tool_manager.get_tool("watch_report").parameters["properties"]["node"]

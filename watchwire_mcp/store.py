@@ -2,7 +2,6 @@
 
 import contextlib
 import json
-import math
 import os
 import sqlite3
 import time
@@ -46,11 +45,13 @@ def _clock(now):
     return int(time.time()) if now is None else now
 
 
+MAX_DAYS = 3650
+
+
 def expiry(days, now):
-    """The end time of a watch that runs for days from now. Raises ValueError."""
-    if (isinstance(days, bool) or not isinstance(days, (int, float))
-            or not (math.isfinite(days) and days > 0)):
-        raise ValueError("days must be a positive number: %s" % days)
+    """The end time of a watch that runs for days from now, at most MAX_DAYS. Raises ValueError."""
+    if isinstance(days, bool) or not isinstance(days, (int, float)) or not 0 < days <= MAX_DAYS:
+        raise ValueError("days must be a positive number of at most %d: %s" % (MAX_DAYS, days))
     return now + int(days * 86400)
 
 
