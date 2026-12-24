@@ -473,18 +473,41 @@ def test_the_service_limit_for_a_regex_is_two_seconds():
     assert out.strip() == "2.0"
 
 
-def test_no_test_reloads_a_module_that_others_import_names_from():
-    import re
+EXPECTED_SWAPS = {"test_engine.py": 4, "test_mcpcall_bearer.py": 1, "test_sdk_port.py": 1, "test_server.py": 7,
+                  "test_skill.py": 1}
+
+
+def _test_files_matching(pattern):
     here = os.path.dirname(os.path.abspath(__file__))
     found = {}
     for name in sorted(os.listdir(here)):
         if name.endswith(".py"):
-            text = open(os.path.join(here, name), encoding="utf-8").read()
-            count = len(re.findall(r"\breload\(", text))
-            if count and name != "test_checks.py":
+            count = len(re.findall(pattern, open(os.path.join(here, name), encoding="utf-8").read()))
+            if count:
                 found[name] = count
+    return found
+
+
+def test_no_test_reloads_a_module_that_others_import_names_from():
+    # Every test file is read, this one too: it once held the defect.
+    found = _test_files_matching(r"\breload\(")
     # test_config.py reloads config inside one fixture, which puts every original object back afterwards.
     assert found == {"test_config.py": 1}, found
+
+
+def test_every_place_a_test_swaps_or_drops_a_loaded_module_is_listed():
+    # Dropping a module and importing it again makes second objects, the same as a reload. This cannot tell
+    # a safe swap from an unsafe one, so it lists every site: a new one fails here and is read by a person.
+    # Covered forms: pop, del, item assignment, and monkeypatch setitem or delitem. An alias of the module
+    # table is not seen.
+    table = r"sys\.modules"
+    forms = [table + r"\.pop\b", r"\bdel\s+" + table, table + r"\[[^\]\n]+\]\s*=(?!=)",
+             r"\b(?:set|del)item\(\s*" + table]
+    found = _test_files_matching("|".join(forms))
+    # test_engine.py adds and removes its own fake adapters. test_mcpcall_bearer.py drops vault_secrets, which
+    # this package imports only inside functions. test_sdk_port.py does it in a child process. test_server.py
+    # and test_skill.py use monkeypatch, which puts the entry back.
+    assert found == EXPECTED_SWAPS, found
 
 
 def test_the_pusher_and_the_adapters_hold_the_one_bounded_search():

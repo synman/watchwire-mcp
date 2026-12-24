@@ -1,5 +1,6 @@
 """Shared test setup: a taken secret cache never leaks from one test into the next."""
 
+import contextlib
 import os
 
 import pytest
@@ -16,6 +17,27 @@ def pytest_configure(config):
         "markers", "real_availability: keep the real availability.unavailable instead of the all-sources stub")
     config.addinivalue_line("markers", "real_reading: keep the real reading.look instead of the stub")
     config.addinivalue_line("markers", "real_regex_limit: keep the service's own regex time limit")
+
+
+@contextlib.contextmanager
+def kept_proxy_env():
+    """The pusher and the service add hosts to these two variables in os.environ itself. monkeypatch records
+    nothing for a variable it found unset, so the value is put back here."""
+    before = {key: os.environ.get(key) for key in ("NO_PROXY", "no_proxy")}
+    try:
+        yield
+    finally:
+        for key, value in before.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+@pytest.fixture(autouse=True)
+def proxy_env_does_not_leak():
+    with kept_proxy_env():
+        yield
 
 
 @pytest.fixture(autouse=True)

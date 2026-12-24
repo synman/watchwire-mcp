@@ -403,6 +403,25 @@ def test_push_adds_the_config_url_host_to_no_proxy(monkeypatch):
     assert os.environ["no_proxy"] == "watch.example.test"
 
 
+def test_a_push_leaves_no_proxy_value_behind_for_the_next_test(request):
+    from conftest import kept_proxy_env
+    assert "proxy_env_does_not_leak" in request.fixturenames
+    with kept_proxy_env():
+        os.environ.pop("NO_PROXY", None)
+        os.environ.pop("no_proxy", None)
+        with kept_proxy_env():
+            watch_push.push("node-a", "https://watch.example.test/watchwire-mcp", {"a": True},
+                            client_factory=FakeClient)
+            assert os.environ["no_proxy"] == "watch.example.test"
+        assert "NO_PROXY" not in os.environ and "no_proxy" not in os.environ
+        os.environ["NO_PROXY"] = "localhost"
+        with kept_proxy_env():
+            watch_push.push("node-a", "https://watch.example.test/watchwire-mcp", {"a": True},
+                            client_factory=FakeClient)
+            assert os.environ["NO_PROXY"] == "localhost,watch.example.test"
+        assert os.environ["NO_PROXY"] == "localhost" and "no_proxy" not in os.environ
+
+
 def test_push_does_not_duplicate_the_config_url_host_in_no_proxy(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "watch.example.test")
     monkeypatch.setenv("no_proxy", "watch.example.test,localhost")

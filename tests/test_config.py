@@ -50,7 +50,7 @@ def test_allowed_hosts_explicit_list_ignores_public_host(monkeypatch):
 
 # Configurable hosts, sender, isaac root, bind address and whisper/db paths.
 # Import-time values are re-read by reloading config after the env changes; the fixture restores
-# the default env and reloads again so no other test sees the change.
+# the default env and puts the saved namespace back so no other test sees the change.
 
 WATCHWIRE_ENV = ("WATCHWIRE_HOSTS", "WATCHWIRE_SENDER", "WATCHWIRE_ISAAC_ROOT",
                  "WATCHWIRE_WHISPER_SERVICES", "WATCHWIRE_DB", "WATCHWIRE_BIND",
