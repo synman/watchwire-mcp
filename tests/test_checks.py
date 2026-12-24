@@ -356,6 +356,9 @@ PROTECTED_PATHS = [
     ("~/.npmrc", "npmrc"),
     ("~/.zhistory", "zhistory"),
     ("~/x/credentials.json", "credentials-json"),
+    ("~/work/.credentials.json", "dot-credentials-json"),
+    ("~/.swap-backup/sessions/1-x/.Credentials.JSON", "dot-credentials-json-nested-case"),
+    ("~/.swap-backup/configs/.claude-config-1-test@example.com.json", "account-config-copy"),
     ("~/.pypirc", "pypirc"),
     ("~/.pgpass", "pgpass"),
 ]
@@ -368,6 +371,32 @@ def test_protected_path_is_refused_for_every_path_kind(kind, path):
         c.validate_check(_with_path(kind, path))
     assert str(info.value).endswith("path reads a protected location")
     assert "~/" not in str(info.value)
+
+
+CREDENTIAL_FILES = ["~/work/.credentials.json", "~/.swap-backup/sessions/1-x/.credentials.json",
+                    "~/.swap-backup/configs/.claude-config-1-test@example.com.json"]
+JSON_KINDS = {"json_value": {"select": "a", "op": "present"},
+              "json_above": {"key": "seconds", "value": 5}}
+
+
+@pytest.mark.parametrize("kind", list(JSON_KINDS))
+@pytest.mark.parametrize("path", CREDENTIAL_FILES)
+def test_a_credential_file_is_refused_for_the_json_kinds(kind, path):
+    with pytest.raises(ValueError, match="path reads a protected location"):
+        c.validate_check(dict(JSON_KINDS[kind], name="n", kind=kind, path=path))
+
+
+@pytest.mark.parametrize("path", CREDENTIAL_FILES)
+def test_a_credential_file_is_protected_at_read_time(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert c.real_path_protected(path) is True
+
+
+def test_a_usage_cache_beside_the_credential_files_stays_readable(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = "~/.swap-backup/cache/usage.json"
+    assert c._protected(path) is False and c.real_path_protected(path) is False
+    c.validate_check(_with_path("heartbeat_file", path))
 
 
 def test_protected_refusal_never_echoes_the_path():

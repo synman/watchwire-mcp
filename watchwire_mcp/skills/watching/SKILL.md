@@ -55,7 +55,7 @@ Each check has a `name` and a `kind`, plus the fields below. A name is 1 to 64 l
 
 Trap: `json_above` never wakes for a value it cannot read. A missing file, key, null or non-number reads false. Add a `heartbeat_file` check on the same path to catch a missing file.
 
-Paths start with `~/` and hold no `..` segment. `changed` and `json_above` paths hold no `**`, and at most 2 wildcard parts. Secret folders such as `.ssh`, and key or credential files, are refused. `heartbeat_file` and `log_match` read one literal path: a wildcard there never matches.
+Paths start with `~/` and hold no `..` segment. `changed` and `json_above` paths hold no `**`, and at most 2 wildcard parts. Secret folders such as `.ssh`, and key or credential files the service knows by name, are refused. The list is not complete, so never point a check at a file that holds a secret. `heartbeat_file` and `log_match` read one literal path: a wildcard there never matches.
 
 Trap: a `changed` check stays false while its files differ from the baseline. An edited file never returns to it, so the check wakes once, until a pusher restart takes a new baseline. A file added and then removed does return to it, and the next change wakes again.
 

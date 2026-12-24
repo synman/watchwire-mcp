@@ -44,7 +44,8 @@ PROTECTED_DIRS = (".claude", ".ssh", ".certs", ".gnupg", ".aws", ".docker", ".ku
 PROTECTED_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".vault")
 PROTECTED_FILES = (".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".claude.json", ".vault-token",
                    ".htpasswd", ".my.cnf", ".boto", ".s3cfg", ".dockercfg", ".terraformrc", ".gitconfig",
-                   ".zhistory", ".viminfo", ".lesshst", "credentials.json")
+                   ".zhistory", ".viminfo", ".lesshst", "credentials.json", ".credentials.json")
+PROTECTED_PREFIXES = ("id_", ".env", ".claude-config")
 log = logging.getLogger(__name__)
 _CHILD = (
     "import json, re, sys\n"
@@ -155,7 +156,7 @@ def _protected(path):
     if any(part.startswith(".") and any(ch in part for ch in "*?[") for part in parts):
         return True
     last = lowered[-1]
-    return (last.endswith(PROTECTED_SUFFIXES) or last.startswith("id_") or last.startswith(".env") or last.endswith(".env")
+    return (last.endswith(PROTECTED_SUFFIXES) or last.startswith(PROTECTED_PREFIXES) or last.endswith(".env")
             or last.endswith("_history") or last in PROTECTED_FILES)
 
 
