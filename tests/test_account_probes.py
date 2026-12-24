@@ -3,6 +3,7 @@ import importlib.util
 import json
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,7 +75,7 @@ def cswap(*accounts, active=1, threshold="90", weekly="(none)", model="(none)", 
 
 
 def probe(capsys, fake, *argv, now=NOW):
-    code = ap.main(["--cswap", CSWAP, *argv], run=fake, now=lambda: now)
+    code = ap.main(["--cswap", CSWAP, "--cache-age", "0", *argv], run=fake, now=lambda: now)
     return code, capsys.readouterr().out
 
 
@@ -218,17 +219,208 @@ def test_line_option_outranks_an_account_own_line(capsys):
     fake = cswap(acct(1), acct(2, usage={"fiveHour": {"pct": 85.0}}, threshold=80))
     code, _ = probe(capsys, fake, "ready", "2", "--line", "90")
     assert code == 0
-    assert not any(tuple(argv[1:]) == THRESHOLD for argv, _ in fake.calls)
 
 
-def test_models_option_replaces_config_read(capsys):
-    fake = cswap(acct(1, usage=scoped_usage(99.0)))
-    code, _ = probe(capsys, fake, "capacity", "--models", "all")
-    assert code == 1
-    assert not any(tuple(argv[1:]) == MODEL for argv, _ in fake.calls)
-    fake = cswap(acct(1, usage=scoped_usage(99.0)))
+def failing(fake, *settings):
+    for setting in settings:
+        fake.replies[setting] = (1, "")
+    return fake
+
+
+@pytest.mark.parametrize("setting,options,code", [
+    (THRESHOLD, [], 2), (THRESHOLD, ["--line", "90"], 0),
+    (WEEKLY, [], 2), (WEEKLY, ["--weekly-line", "90"], 0),
+    (MODEL, [], 2), (MODEL, ["--models", "all"], 0),
+], ids=["line-needed", "line-replaced", "weekly-needed", "weekly-replaced", "models-needed", "models-replaced"])
+def test_a_setting_that_cannot_be_read_fails_only_a_run_that_needs_it(capsys, setting, options, code):
+    got, out = probe(capsys, failing(cswap(acct(1)), setting), "capacity", *options)
+    assert got == code
+    assert code == 0 or out.startswith(f"read failed: the {'.'.join(setting[2:])} setting")
+
+
+@pytest.mark.parametrize("argv", [["on-account", "1"], ["healthy", "7"], ["will-last"]])
+def test_a_verb_that_reads_no_line_never_needs_a_setting(capsys, argv):
+    got, _ = probe(capsys, failing(cswap(acct(1)), THRESHOLD, WEEKLY, MODEL), *argv, now=NOW_DATE)
+    assert got == 0
+
+
+CYCLE = [["on-account", "1"], ["on-account", "2"], ["on-account", "3"], ["ready", "1"], ["ready", "2"],
+         ["ready", "3"], ["capacity"], ["healthy", "7"], ["will-last"], ["will-last", "Fable"],
+         ["return-on-time", "2", "5", "STAMP"]]
+
+
+def cycle(capsys, fake, tmp_path, now=NOW_DATE, age="45"):
+    """Every probe of one pusher cycle against one cache file; the exit code of each."""
+    cache = tmp_path / "cache" / "accounts.json"
+    codes = []
+    for argv in CYCLE:
+        args = [str(tmp_path / "stamp.json") if arg == "STAMP" else arg for arg in argv]
+        codes.append(ap.main(["--cswap", CSWAP, "--cache", str(cache), "--cache-age", age, *args],
+                             run=fake, now=lambda: now))
+    capsys.readouterr()
+    return cache, codes
+
+
+def three(**kwargs):
+    return cswap(acct(1), acct(2, usage=SPENT), acct(3), **kwargs)
+
+
+def test_a_whole_cycle_of_probes_starts_cswap_four_times(capsys, tmp_path):
+    fake = three()
+    _, codes = cycle(capsys, fake, tmp_path)
+    assert [tuple(argv[1:]) for argv, _ in fake.calls] == [LIST, THRESHOLD, WEEKLY, MODEL]
+    assert codes == [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0]
+
+
+def test_the_next_cycle_reads_cswap_again_once_the_reading_is_old(capsys, tmp_path):
+    fake = three()
+    cycle(capsys, fake, tmp_path, now=NOW_DATE)
+    cycle(capsys, fake, tmp_path, now=NOW_DATE + 45)
+    assert len(fake.calls) == 4
+    cycle(capsys, fake, tmp_path, now=NOW_DATE + 46)
+    assert len(fake.calls) == 8
+    cycle(capsys, fake, tmp_path, now=NOW_DATE + 40)
+    assert len(fake.calls) == 12, "a reading stamped in the future is not trusted"
+
+
+def test_a_failed_reading_costs_one_start_and_fails_every_probe_of_the_cycle(capsys, tmp_path):
+    fake = cswap(list_reply=(1, ""))
+    _, codes = cycle(capsys, fake, tmp_path)
+    assert [tuple(argv[1:]) for argv, _ in fake.calls] == [LIST]
+    assert codes == [2] * len(CYCLE)
+    fake.replies[LIST] = (0, listing(acct(1), acct(2), acct(3)))
+    _, codes = cycle(capsys, fake, tmp_path, now=NOW_DATE + 46)
+    assert len(fake.calls) == 5 and 2 not in codes
+
+
+def test_cache_age_zero_reads_cswap_on_every_run_and_writes_no_file(capsys, tmp_path):
+    fake = three()
+    cache, _ = cycle(capsys, fake, tmp_path, age="0")
+    assert len(fake.calls) == 4 * len(CYCLE)
+    assert not cache.parent.exists()
+
+
+def test_the_cache_file_is_private_and_holds_no_name(capsys, tmp_path):
+    cache, _ = cycle(capsys, three(), tmp_path)
+    text = cache.read_text()
+    assert stat.S_IMODE(cache.stat().st_mode) == 0o600
+    assert stat.S_IMODE((cache.parent / "accounts.json.lock").stat().st_mode) == 0o600
+    for banned in ("@", "Example Org", "org-0001", "email", "organization"):
+        assert banned not in text
+    assert json.loads(text)["at"] == NOW_DATE
+
+
+WHOLE = {"at": NOW_DATE, "active": 1, "accounts": [acct(1)],
+         "settings": {"threshold": "90", "weekly": "(none)", "model": "(none)"}}
+BROKEN = {"not-json": "garbage", "a-list": [], "at-not-a-number": dict(WHOLE, at=True),
+          "failed-not-text": {"at": NOW_DATE, "failed": 7}, "account-not-an-object": dict(WHOLE, accounts=[1]),
+          "accounts-not-a-list": dict(WHOLE, accounts={}), "a-setting-missing": dict(WHOLE, settings={"model": "all"}),
+          "settings-not-an-object": dict(WHOLE, settings=[]), "settings-a-number": dict(WHOLE, settings=5),
+          "at-text": dict(WHOLE, at="soon"),
+          "no-active": {key: value for key, value in WHOLE.items() if key != "active"}}
+
+
+def test_a_whole_cached_reading_is_served_without_cswap(capsys, tmp_path):
+    cache = tmp_path / "cache" / "accounts.json"
+    cache.parent.mkdir()
+    cache.write_text(json.dumps(WHOLE))
+    fake = three()
+    cycle(capsys, fake, tmp_path)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("value", list(BROKEN.values()), ids=list(BROKEN))
+def test_a_cache_file_that_is_not_a_whole_reading_is_read_again(capsys, tmp_path, value):
+    cache = tmp_path / "cache" / "accounts.json"
+    cache.parent.mkdir()
+    cache.write_text(value if isinstance(value, str) else json.dumps(value))
+    fake = three()
+    cycle(capsys, fake, tmp_path)
+    assert len(fake.calls) == 4
+
+
+def test_a_cached_reading_ages_while_it_waits(capsys, tmp_path):
+    fake = cswap(acct(1, age=1790))
+    cache = str(tmp_path / "accounts.json")
+    run = lambda now: ap.main(["--cswap", CSWAP, "--cache", cache, "ready", "1"], run=fake, now=lambda: now)
+    assert run(NOW) == 0
+    assert run(NOW + 10) == 0
+    assert run(NOW + 11) == 2
+    assert "usage is not fresh" in capsys.readouterr().out
+    assert len(fake.calls) == 4
+
+
+def test_a_cache_that_cannot_be_written_is_a_failed_read(capsys, tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    code = ap.main(["--cswap", CSWAP, "--cache", str(blocker / "accounts.json"), "capacity"], run=three(),
+                   now=lambda: NOW)
+    assert code == 2 and capsys.readouterr().out.startswith("read failed: cannot open the cache lock")
+
+
+def test_every_cswap_call_of_one_reading_shares_the_budget(capsys, monkeypatch):
+    ticks = iter([100.0, 100.0, 103.0, 106.0, 120.0])
+    monkeypatch.setattr(ap.time, "monotonic", lambda: next(ticks))
+    fake = three()
     probe(capsys, fake, "capacity")
-    assert any(tuple(argv[1:]) == MODEL for argv, _ in fake.calls)
+    assert [kwargs["timeout"] for _, kwargs in fake.calls] == [8.0, 5.0, 2.0, 0.1]
+    assert ap.BUDGET == 8
+
+
+@pytest.mark.parametrize("argv,code,reason", [
+    (["capacity"], 0, "read failed: cswap exited 1; not judged"),
+    (["return-on-time", "2", "5", "STAMP"], 0, "read failed: cswap exited 1; not judged"),
+    (["bogus"], 2, ""),
+])
+def test_failed_read_ok_turns_only_a_failed_read_into_healthy(capsys, tmp_path, argv, code, reason):
+    args = [str(tmp_path / "stamp.json") if arg == "STAMP" else arg for arg in argv]
+    got, out = probe(capsys, cswap(list_reply=(1, "")), *args, "--failed-read-ok")
+    assert (got, out.strip()) == (code, reason)
+
+
+def test_failed_read_ok_leaves_an_unhealthy_finding_unhealthy(capsys):
+    got, out = probe(capsys, cswap(acct(1, usage=SPENT)), "--failed-read-ok", "capacity")
+    assert (got, out.strip()) == (1, "no enabled account is ready")
+
+
+FAKE_CSWAP = """#!/bin/sh
+echo "$*" >> "{log}"
+case "$1" in
+  list) sleep 0.4; cat "{answer}" ;;
+  *) echo "(none)" ;;
+esac
+"""
+
+
+def test_probes_running_at_once_share_one_reading(tmp_path):
+    """Six real probe processes at once, as a pusher runs them: one takes the lock and reads, the rest wait."""
+    log, answer, fake = tmp_path / "starts.log", tmp_path / "answer.json", tmp_path / "cswap"
+    answer.write_text(listing(acct(1), acct(2, usage=SPENT), acct(3)))
+    fake.write_text(FAKE_CSWAP.format(log=log, answer=answer))
+    fake.chmod(0o700)
+    argv = [sys.executable, str(SCRIPT), "--cswap", str(fake), "--cache", str(tmp_path / "c" / "accounts.json"),
+            "--line", "90"]
+    verbs = [["ready", "1"], ["ready", "2"], ["ready", "3"], ["capacity"], ["on-account", "1"], ["will-last"]]
+    procs = [subprocess.Popen(argv + verb, stdout=subprocess.PIPE, text=True) for verb in verbs]
+    codes = [proc.wait(timeout=30) for proc in procs]
+    for proc in procs:
+        proc.stdout.close()
+    assert codes == [0, 1, 0, 0, 0, 0]
+    assert sorted(log.read_text().splitlines()) == sorted([
+        "config get autoswitch.model", "config get autoswitch.threshold", "config get autoswitch.weeklyThreshold",
+        "list --json"])
+
+
+def test_a_usage_error_makes_no_cache_folder(capsys, tmp_path):
+    cache = tmp_path / "cache" / "accounts.json"
+    assert ap.main(["--cswap", CSWAP, "--cache", str(cache), "ready", "x"], run=FakeCswap({})) == 2
+    assert ap.main(["--cswap", CSWAP, "--cache", str(cache), "--cache-age", "-1", "capacity"], run=FakeCswap({})) == 2
+    assert not cache.parent.exists()
+
+
+def test_models_option_outranks_the_model_setting(capsys):
+    assert probe(capsys, cswap(acct(1, usage=scoped_usage(99.0))), "capacity", "--models", "all")[0] == 1
+    assert probe(capsys, cswap(acct(1, usage=scoped_usage(99.0)), model="all"), "capacity", "--models", "x")[0] == 0
 
 
 def test_line_options_override_config(capsys):

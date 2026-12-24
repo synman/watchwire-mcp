@@ -2,7 +2,7 @@
 """Account probes for the pusher's `probe` checks, reading claude-swap (`cswap`). Stdlib only, Python 3.10+.
 
 Usage: python3 pusher/probes/account_probes.py SUBCOMMAND [ARGS] [--cswap PATH] [--line N] [--weekly-line N]
-       [--models TEXT] [--max-age SECONDS]
+       [--models TEXT] [--max-age SECONDS] [--cache PATH] [--cache-age SECONDS] [--failed-read-ok]
 
   on-account N                          healthy when account N is the active account
   ready N                               healthy when account N is enabled with fresh usage under every line
@@ -20,9 +20,17 @@ An account the switcher holds out of rotation (its row says "disabled") is never
 --weekly-line defaults to autoswitch.weeklyThreshold, and to the 5 hour line when that is unset. --models names
 the per-model scoped rows that count against the weekly line, comma separated, or "all"; it defaults to the
 autoswitch.model setting. --max-age defaults to 1800 seconds.
+
+Every probe on a node shares one reading. The first run makes it, one `cswap list --json` and three
+`cswap config get`, inside 8 seconds in all, and keeps it without names in a mode 600 file at --cache (default
+~/.cache/watchwire-push/accounts.json). Runs in the next --cache-age seconds (default 45) read that file and
+start no cswap. A failed reading is kept the same way, so one bad read costs one attempt, not one per probe.
+--cache-age 0 reads cswap on every run and writes no file. --failed-read-ok turns a failed read into exit 0
+with "not judged" on the reason line, for a check that should wake only on its own finding.
 """
 
 import datetime
+import fcntl
 import json
 import math
 import os
@@ -31,14 +39,18 @@ import subprocess
 import sys
 import time
 
-TIMEOUT = 20
+BUDGET = 8  # seconds for one whole reading, under the pusher's 10 second limit on a probe
 DEFAULT_MAX_AGE = 1800
+DEFAULT_CACHE_AGE = 45
+SETTINGS = {"threshold": "autoswitch.threshold", "weekly": "autoswitch.weeklyThreshold", "model": "autoswitch.model"}
+KEPT = ("number", "disabled", "threshold", "usageStatus", "usageAgeSeconds", "usage", "loginExpiresAt")
 HEALTHY, UNHEALTHY, FAILED = 0, 1, 2
 UTC = datetime.timezone.utc
 ARG_COUNTS = {"on-account": (1, 1), "ready": (1, 1), "return-on-time": (3, 3), "capacity": (0, 0),
               "healthy": (1, 1), "will-last": (0, 1)}
 OPTIONS = {"--cswap": "cswap", "--line": "line", "--weekly-line": "weekly_line", "--models": "models",
-           "--max-age": "max_age"}
+           "--max-age": "max_age", "--cache": "cache", "--cache-age": "cache_age"}
+FAILED_READ_OK = "--failed-read-ok"
 
 
 class UsageError(Exception):
@@ -77,6 +89,8 @@ def _split(args):
     opts, words, rest = {}, [], list(args)
     while rest:
         arg = rest.pop(0)
+        if arg == FAILED_READ_OK:
+            continue
         if arg in OPTIONS:
             if not rest:
                 raise UsageError(f"{arg} needs a value")
@@ -88,9 +102,9 @@ def _split(args):
     return opts, words
 
 
-def _run(run, argv):
+def _run(run, argv, deadline):
     try:
-        proc = run(argv, capture_output=True, text=True, timeout=TIMEOUT)
+        proc = run(argv, capture_output=True, text=True, timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired as exc:
         raise ReadFailed("read failed: cswap timed out") from exc
     except OSError as exc:
@@ -100,9 +114,9 @@ def _run(run, argv):
     return proc.stdout
 
 
-def _list(run, cswap):
+def _list(run, cswap, deadline):
     try:
-        data = json.loads(_run(run, [cswap, "list", "--json"]))
+        data = json.loads(_run(run, [cswap, "list", "--json"], deadline))
     except ValueError as exc:
         raise ReadFailed("read failed: output is not JSON") from exc
     if not isinstance(data, dict) or not _is_num(data.get("schemaVersion")) or data["schemaVersion"] != 1:
@@ -132,6 +146,67 @@ def _active(data):
     if value is None or _is_num(value):
         return value
     raise ReadFailed("read failed: activeAccountNumber is not a number")
+
+
+def _read(run, cswap):
+    """One fresh reading: the active number, each account without its names, and each setting's text, or None
+    for a setting whose read failed. Every cswap call shares one BUDGET."""
+    deadline = time.monotonic() + BUDGET
+    data = _list(run, cswap, deadline)
+    reading = {"active": _active(data), "settings": {},
+               "accounts": [{key: account[key] for key in KEPT if key in account} for account in data["accounts"]]}
+    for name, key in SETTINGS.items():
+        try:
+            reading["settings"][name] = _run(run, [cswap, "config", "get", key], deadline)
+        except ReadFailed:
+            reading["settings"][name] = None
+    return reading
+
+
+def _cached(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not _is_num(data.get("at")):
+        return None
+    if isinstance(data.get("failed"), str):
+        return data
+    accounts, settings = data.get("accounts"), data.get("settings")
+    whole = (isinstance(accounts, list) and all(isinstance(account, dict) for account in accounts)
+             and isinstance(settings, dict) and set(settings) == set(SETTINGS) and "active" in data)
+    return data if whole else None
+
+
+def _reading(run, cswap, clock, path, cache_age):
+    """The reading every probe judges: a fresh one when cache_age is 0, else the cached one while it is young.
+    One lock lets a single run refresh it while the others wait, and a failed reading is cached like a good one."""
+    if not cache_age:
+        return _read(run, cswap)
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), mode=0o700, exist_ok=True)
+        lock = os.open(f"{path}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise ReadFailed("read failed: cannot open the cache lock") from exc
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        now = clock()
+        reading = _cached(path)
+        if reading is None or not 0 <= now - reading["at"] <= cache_age:
+            try:
+                reading = dict(_read(run, cswap), at=now)
+            except ReadFailed as exc:
+                reading = {"at": now, "failed": str(exc)}
+            _write_json(path, reading, "cache")
+    finally:
+        os.close(lock)
+    if "failed" in reading:
+        raise ReadFailed(reading["failed"])
+    for account in reading["accounts"]:
+        if _is_num(account.get("usageAgeSeconds")):
+            account["usageAgeSeconds"] += now - reading["at"]
+    return reading
 
 
 def _find(accounts, number):
@@ -185,21 +260,23 @@ def _model_set(text):
     return frozenset(item.strip().casefold() for item in text.split(",") if item.strip())
 
 
-def _lines(run, cswap, given):
+def _setting(settings, name):
+    if settings[name] is None:
+        raise ReadFailed(f"read failed: the {SETTINGS[name]} setting could not be read")
+    return settings[name].strip()
+
+
+def _lines(settings, given):
     """(line, default, weekly, models): line is the --line value or None, default is autoswitch.threshold for an
-    account with no threshold of its own, and weekly is None when no weekly line is set."""
-    default = None
-    if "line" not in given:
-        default = _config_number(_run(run, [cswap, "config", "get", "autoswitch.threshold"]))
+    account with no threshold of its own, and weekly is None when no weekly line is set. A setting an option
+    replaces is never needed, so its failed read fails nothing."""
+    default = None if "line" in given else _config_number(_setting(settings, "threshold"))
     if "weekly_line" in given:
         weekly = given["weekly_line"]
     else:
-        text = _run(run, [cswap, "config", "get", "autoswitch.weeklyThreshold"]).strip()
+        text = _setting(settings, "weekly")
         weekly = None if text in ("", "(none)") else _config_number(text)
-    if "models" in given:
-        models = _model_set(given["models"])
-    else:
-        models = _model_set(_run(run, [cswap, "config", "get", "autoswitch.model"]))
+    models = _model_set(given["models"] if "models" in given else _setting(settings, "model"))
     return given.get("line"), default, weekly, models
 
 
@@ -212,15 +289,15 @@ def _read_stamp(path):
     return data["since"] if isinstance(data, dict) and _is_num(data.get("since")) else None
 
 
-def _write_stamp(path, since):
+def _write_json(path, value, what):
     tmp = f"{path}.tmp"
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-            json.dump({"since": since}, handle)
+            json.dump(value, handle)
         os.replace(tmp, path)
     except OSError as exc:
-        raise ReadFailed("read failed: cannot write the stamp") from exc
+        raise ReadFailed(f"read failed: cannot write the {what}") from exc
 
 
 def _clear_stamp(path):
@@ -234,23 +311,23 @@ def _clear_stamp(path):
 
 def on_account(data, number):
     _find(data["accounts"], number)
-    if _active(data) == number:
+    if data["active"] == number:
         return HEALTHY, f"account {number} is active"
     return UNHEALTHY, f"account {number} is not active"
 
 
-def ready(data, run, cswap, given, max_age, number):
+def ready(data, given, max_age, number):
     account = _find(data["accounts"], number)
     if _disabled(account):
         return UNHEALTHY, f"account {number} is disabled"
     if not _fresh(account, max_age):
         raise ReadFailed(f"read failed: account {number} usage is not fresh")
-    if _ready(account, _lines(run, cswap, given)):
+    if _ready(account, _lines(data["settings"], given)):
         return HEALTHY, f"account {number} is ready"
     return UNHEALTHY, f"account {number} is not ready"
 
 
-def return_on_time(data, run, cswap, given, max_age, number, minutes, path, clock):
+def return_on_time(data, given, max_age, number, minutes, path, clock):
     account = _find(data["accounts"], number)
     if _disabled(account):
         # The engine never returns to a slot held out of rotation, so there is no return to time.
@@ -258,27 +335,27 @@ def return_on_time(data, run, cswap, given, max_age, number, minutes, path, cloc
         return HEALTHY, f"account {number} is disabled"
     if not _fresh(account, max_age):
         raise ReadFailed(f"read failed: account {number} usage is not fresh")
-    if _active(data) == number:
+    if data["active"] == number:
         _clear_stamp(path)
         return HEALTHY, f"account {number} is active"
-    if not _ready(account, _lines(run, cswap, given)):
+    if not _ready(account, _lines(data["settings"], given)):
         _clear_stamp(path)
         return HEALTHY, f"account {number} is not ready"
     now = clock()
     since = _read_stamp(path)
     if since is None:
-        _write_stamp(path, now)
+        _write_json(path, {"since": now}, "stamp")
         return HEALTHY, f"account {number} is ready and waiting to be made active"
     if now - since <= minutes * 60:
         return HEALTHY, f"account {number} has been ready for {minutes:g} minutes or less"
     return UNHEALTHY, f"account {number} has been ready for over {minutes:g} minutes and is not active"
 
 
-def capacity(data, run, cswap, given, max_age):
+def capacity(data, given, max_age):
     accounts = data["accounts"]
     if not accounts:
         raise ReadFailed("read failed: no accounts listed")
-    lines = _lines(run, cswap, given)
+    lines = _lines(data["settings"], given)
     enabled = [account for account in accounts if not _disabled(account)]
     fresh = [account for account in enabled if _fresh(account, max_age)]
     for account in fresh:
@@ -317,7 +394,7 @@ def healthy(data, days, now):
 
 
 def will_last(data, max_age, name):
-    active = _active(data)
+    active = data["active"]
     if active is None:
         raise ReadFailed("read failed: no active account")
     account = _find(data["accounts"], active)
@@ -346,6 +423,7 @@ def _execute(args, run, clock):
         raise UsageError(f"{command} takes {low} to {high} argument(s)")
     # Every argument is validated before cswap is read, so a usage error never reaches a read.
     max_age = _number(opts.get("max_age", DEFAULT_MAX_AGE), "--max-age", 0)
+    cache_age = _number(opts.get("cache_age", DEFAULT_CACHE_AGE), "--cache-age", 0)
     given = {}
     if "line" in opts:
         given["line"] = _number(opts["line"], "--line", 1, 100)
@@ -357,17 +435,19 @@ def _execute(args, run, clock):
     minutes = _number(params[1], "MINUTES", 0) if command == "return-on-time" else None
     days = _number(params[0], "DAYS", 0) if command == "healthy" else None
     cswap = opts.get("cswap") or shutil.which("cswap") or os.path.expanduser("~/.local/bin/cswap")
+    cache = opts.get("cache") or os.path.expanduser("~/.cache/watchwire-push/accounts.json")
+    data = _reading(run, cswap, clock, cache, cache_age)
     if command == "on-account":
-        return on_account(_list(run, cswap), number)
+        return on_account(data, number)
     if command == "ready":
-        return ready(_list(run, cswap), run, cswap, given, max_age, number)
+        return ready(data, given, max_age, number)
     if command == "return-on-time":
-        return return_on_time(_list(run, cswap), run, cswap, given, max_age, number, minutes, params[2], clock)
+        return return_on_time(data, given, max_age, number, minutes, params[2], clock)
     if command == "capacity":
-        return capacity(_list(run, cswap), run, cswap, given, max_age)
+        return capacity(data, given, max_age)
     if command == "healthy":
-        return healthy(_list(run, cswap), days, clock())
-    return will_last(_list(run, cswap), max_age, params[0] if params else None)
+        return healthy(data, days, clock())
+    return will_last(data, max_age, params[0] if params else None)
 
 
 def main(argv=None, run=None, now=None):
@@ -381,6 +461,9 @@ def main(argv=None, run=None, now=None):
         print(f"usage: account_probes.py SUBCOMMAND [ARGS] (see --help): {exc}", file=sys.stderr)
         return FAILED
     except ReadFailed as exc:
+        if FAILED_READ_OK in args:
+            print(f"{exc}; not judged")
+            return HEALTHY
         print(exc)
         return FAILED
     print(reason)

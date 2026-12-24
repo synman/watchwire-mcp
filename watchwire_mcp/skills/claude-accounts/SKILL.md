@@ -40,7 +40,9 @@ Pick only the wakes you will act on. A node that leaves its main account at the 
 
 ## The account probes
 
-The script is `pusher/probes/account_probes.py`. It needs Python 3.10 or newer and the `cswap` command. Each run makes one "cswap list --json" read and prints one reason line. That line names accounts by number only.
+The script is `pusher/probes/account_probes.py`. It needs Python 3.10 or newer and the `cswap` command. Each run prints one reason line. That line names accounts by number only.
+
+Every account probe on a node shares one reading. The first run of a cycle makes it: one "cswap list --json" and three "cswap config get", inside 8 seconds in all. It keeps the reading, without names, in a small private file. Runs in the next 45 seconds read that file and start no `cswap`. So ten probes cost the switcher four starts a minute, not forty. A failed reading is kept the same way: one bad read fails every probe of that cycle and costs one start.
 
 - on-account N: healthy while account N is the active one.
 - `ready` N: healthy while account N is enabled, has fresh usage and is ready, whichever account is active. A disabled account reads unhealthy, and its reason line says it is disabled.
@@ -56,6 +58,12 @@ The probes read the lines and the model setting from the engine's own settings. 
 - "--line" sets the 5 hour line for every account, over any account's own point. It sets the weekly line too when the engine has none of its own. "--weekly-line" sets the line for every weekly window.
 - "--models" names the per-model windows to count. Give "all" for every one.
 - "--max-age" sets how old a usage reading may be, in seconds. The default is 1800.
+
+Three more options shape the read itself:
+
+- "--cache" names the shared file. The default is "~/.cache/watchwire-push/accounts.json". Every probe on the node must use the same one.
+- "--cache-age" sets how long a reading is shared, in seconds. The default is 45. Keep it under the pusher's interval. 0 reads `cswap` on every run.
+- "--failed-read-ok" turns a failed read into exit 0, and the reason line ends "not judged". Use it on return-on-time, so that check wakes only for its own finding. Keep a `healthy` or `capacity` check on the same node without it, or a dead switcher wakes nobody.
 
 Exit 0 is healthy. Exit 1 is unhealthy. Exit 2 is a failed read or a bad argument.
 
@@ -111,6 +119,7 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 - Ready means under the line. The engine may still hold: it rests after a switch, and it will not move for a small gain. That hold is not a fault.
 - A disabled account never has room, however low its usage reads. Run "cswap list --json" by hand to see which rows say disabled.
 - A window that has reset has no row at all. The probes read a missing row as ready.
-- A probe must end within the pusher's run limit of 10 seconds, or it reads false. A slow account read can pass that, so time the argv by hand.
+- A probe must end within the pusher's run limit of 10 seconds, or it reads false. The script gives one whole reading 8 seconds and then reports a failed read, so a slow switcher shows as exit 2 on a hand run.
+- Many probes do not mean many reads, but many nodes do. Each node's probes start the switcher four times a cycle. Add account checks you will act on, not every one you can.
 - A wake reaches only the watch's owner. An owner on the same node may have no account left to run on. Own the `capacity` watch from a session on another node, or say in `instructions` that the operator must be told.
 - The stamp file for return-on-time holds one time and nothing else. Delete it only to start the wait again.
