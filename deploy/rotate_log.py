@@ -21,9 +21,11 @@ copy a stopped run left behind, deletes rotated files that are too many or too o
 is at or over the size, and deletes again. Each of those steps is tried even when another failed, so a
 full disk still gets its old files deleted, and so does a log that no longer exists. Two runs at once
 never work on one log together: the second leaves it alone. Two logs in one directory never wait on each
-other. The lock file is left in place, mode 0600, owned by whoever ran first, so run the script as the
-user who owns the log. When the lock file cannot be made or opened, the run still deletes old rotated
-files, without the lock, says so and exits 1.
+other. The lock file is left in place, mode 0600, owned by whoever ran first. Run the script as the user who
+owns the log, never under sudo: a lock file the log's owner cannot open stops every later run with
+"not locked: Permission denied" and exit 1, and that run deletes nothing, since the lock may be held.
+Deleting the lock file recovers it. When no lock file exists and none can be made, as on a full disk,
+the run still deletes old rotated files, without the lock, says so and exits 1.
 
 Exit codes: 0 done (or another run holds this log), 1 a step failed, 2 a path was refused (symlink, not
 a regular file, cannot be inspected) or no path was given. A refused path never stops the other paths.
@@ -184,7 +186,10 @@ def prune(log, keep, max_days, now):
             reason = "age"
         else:
             continue
-        os.unlink(path)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            continue  # another run deleted it between the look and the delete
         say(f"removed {os.path.basename(path)} reason={reason}")
 
 
@@ -229,7 +234,13 @@ def tend(log, max_bytes, keep, max_days, now):
     try:
         lock = hold(log)
     except OSError as exc:
-        # No lock file can be made, as on a full disk. Deleting old files needs none and frees space.
+        if os.path.lexists(lock_path(log)):
+            # A lock file that is there but cannot be opened may be held by a run that is rotating right now,
+            # and that run reuses the names a delete pass would remove. So nothing is deleted.
+            say(f"rotate_log: {base} not locked: {exc.strerror}; nothing deleted, see the lock file's owner")
+            return FAILED
+        # No lock file exists and none can be made, as on a full disk. No run can hold a lock that is not
+        # there, and deleting old files frees space.
         say(f"rotate_log: {base} not locked: {exc.strerror}; deleting old rotated files without the lock")
         try:
             prune(log, keep, max_days, now)

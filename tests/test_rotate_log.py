@@ -607,3 +607,79 @@ def test_the_script_header_describes_the_lock_it_takes(rot):
     text = " ".join(rot.__doc__.split())
     assert "<log>.rotate.lock" in text and "another run holds this log" in text
     assert "lock on the log's directory" not in text and "holds the directory" not in text
+    assert "never under sudo" in text and '"not locked: Permission denied"' in text
+    assert "Deleting the lock file recovers it" in text
+
+
+def test_a_rotated_file_deleted_between_the_look_and_the_delete_does_not_stop_the_pass(rot, logdir, monkeypatch, capsys):
+    log = logdir / "w.log"
+    for number in (6, 7, 8):
+        write_gz(logdir / ("w.log.%d.gz" % number), b"old")
+    real_unlink = os.unlink
+
+    def racing_unlink(path):
+        if str(path).endswith("w.log.6.gz"):
+            real_unlink(path)  # the other run gets there first
+        real_unlink(path)
+
+    monkeypatch.setattr(rot.os, "unlink", racing_unlink)
+    rot.prune(str(log), 5, 14, time.time())
+    assert listing(logdir) == []
+    assert "removed w.log.6.gz" not in capsys.readouterr().err, "a file this run did not delete is not reported"
+
+
+def test_a_lock_file_that_exists_but_cannot_be_opened_deletes_nothing(rot, logdir, monkeypatch, capsys):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    write_gz(logdir / "w.log.9.gz", b"old", mtime=1)
+    lock = logdir / "w.log.rotate.lock"
+    lock.write_bytes(b"")
+    lock.chmod(0o000)  # stands in for a lock file another user owns, which a run may be holding
+    try:
+        status = rot.main([str(log)])
+    finally:
+        lock.chmod(0o600)
+    assert status == 1
+    assert listing(logdir) == ["w.log", "w.log.9.gz"] and log.read_bytes() == b"x\n"
+    assert capsys.readouterr().err.strip() == "rotate_log: w.log not locked: Permission denied; nothing deleted, see the lock file's owner"
+
+
+def test_the_delete_pass_without_the_lock_keeps_the_age_rule(rot, logdir, monkeypatch, capsys):
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    write_gz(logdir / "w.log.1.gz", b"old", mtime=time.time() - 20 * DAY)
+    write_gz(logdir / "w.log.2.gz", b"recent")
+
+    def full_disk(path):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(rot, "hold", full_disk)
+    assert rot.main([str(log)]) == 1
+    assert listing(logdir) == ["w.log", "w.log.2.gz"]
+    assert "removed w.log.1.gz reason=age" in capsys.readouterr().err
+
+
+def test_a_delete_pass_without_the_lock_that_fails_does_not_stop_the_next_path(rot, logdir, monkeypatch, capsys):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    first, second = logdir / "a.log", logdir / "b.log"
+    first.write_bytes(b"a\n")
+    second.write_bytes(b"b\n")
+    write_gz(logdir / "a.log.9.gz", b"old")
+    real_hold, real_unlink = rot.hold, os.unlink
+
+    def hold(path):
+        if path.endswith("a.log"):
+            raise OSError(28, "No space left on device")
+        return real_hold(path)
+
+    def unlink(path):
+        if str(path).endswith("a.log.9.gz"):
+            raise OSError(30, "Read-only file system")
+        return real_unlink(path)
+
+    monkeypatch.setattr(rot, "hold", hold)
+    monkeypatch.setattr(rot.os, "unlink", unlink)
+    assert rot.main([str(first), str(second)]) == 1
+    assert "rotate_log: a.log not pruned: [Errno 30] Read-only file system" in capsys.readouterr().err
+    assert second.read_bytes() == b"" and (logdir / "b.log.1.gz").exists()
