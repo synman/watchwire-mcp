@@ -141,7 +141,7 @@ def instructions():
         "the pusher on that node runs them and pushes the result with watch_report, so agents "
         "never call watch_report."
     ) + (" The process watch flow: see the watching skill. " + SKILL_FALLBACK if sdk.skills_served()
-         else " This server serves no skill here; watch_sources gives each target shape.")
+         else " This server serves no skill here; watch_sources gives each source's target keys.")
 
 
 INSTRUCTIONS = instructions()
@@ -471,7 +471,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.4", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.5", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})

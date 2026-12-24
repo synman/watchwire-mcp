@@ -1,0 +1,16 @@
+# Tracked template of the oneshot user unit that rotates the watchwire-mcp log, started by
+# watchwire-logrotate.timer. deploy/deploy.sh renders the @TOKENS@ below and installs the result at
+# ~/.config/systemd/user/watchwire-logrotate.service.
+#
+# The log stays a file: the server holds it open in append mode, so the script copies it to a gzip
+# file and truncates it in place (see deploy/rotate_log.py). The settings are the script's defaults.
+
+[Unit]
+Description=Rotate the watchwire-mcp log (copy and truncate in place, gzip, keep 5, delete after 14 days)
+
+[Service]
+Type=oneshot
+Environment=WATCHWIRE_LOG_MAX_BYTES=10485760
+Environment=WATCHWIRE_LOG_KEEP=5
+Environment=WATCHWIRE_LOG_MAX_DAYS=14
+ExecStart=@PYTHON@ @APP_DIR@/deploy/rotate_log.py @STATE_DIR@/watchwire-mcp.log

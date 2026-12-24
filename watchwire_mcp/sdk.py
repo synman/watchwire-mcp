@@ -6,7 +6,10 @@ in mcp.server.mcpserver, transport security on the server, ToolError in mcp.serv
 import functools
 import inspect
 import logging
+import os
 import sys
+
+import mcp as _sdk_package
 
 try:
     from mcp.server.mcpserver import MCPServer as _Server
@@ -52,6 +55,23 @@ class _CrashTextDropper(logging.Filter):
 
 
 _CRASH_TEXT_DROPPER = _CrashTextDropper()
+_SDK_DIR = os.path.dirname(os.path.abspath(_sdk_package.__file__)) + os.sep
+
+
+class _RootLibraryText(logging.Filter):
+    """Withholds the text of any line the SDK writes on the root logger: on 1.x those hold a rejected request."""
+
+    def filter(self, record):
+        if os.path.abspath(record.pathname).startswith(_SDK_DIR):
+            record.msg = "mcp library line withheld file=%s line=%d" % (os.path.basename(record.pathname), record.lineno)
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+        return True
+
+
+_ROOT_LIBRARY_TEXT = _RootLibraryText()
 
 
 def make_server(name, instructions, version, skills_dir):
@@ -62,6 +82,8 @@ def make_server(name, instructions, version, skills_dir):
     skills, why = skills_extension()
     if skills is None:
         sys.stderr.write("watchwire-mcp: skills are not served: %s\n" % why)
+    if _ROOT_LIBRARY_TEXT not in logging.getLogger().filters:
+        logging.getLogger().addFilter(_ROOT_LIBRARY_TEXT)
     if SDK_MAJOR == 2:
         sdk_log = logging.getLogger("mcp.server.mcpserver.server")
         sdk_log.setLevel(logging.WARNING)

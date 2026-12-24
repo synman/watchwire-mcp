@@ -200,3 +200,74 @@ def test_the_deploy_renders_every_unit_token():
                 "WATCHWIRE_PROBE_HOSTS=p.example.test,127.0.0.1", "WATCHWIRE_AGENT_TAGS=helper,robot"):
         assert "Environment=" + row in body, row
     assert not [row for row in body if re.search(r"@[A-Z_]+@", row)]
+
+
+ROTATE_DEFAULTS = ("Environment=WATCHWIRE_LOG_MAX_BYTES=10485760", "Environment=WATCHWIRE_LOG_KEEP=5",
+                   "Environment=WATCHWIRE_LOG_MAX_DAYS=14")
+
+
+def read_deploy(name):
+    with open(os.path.join(APP_DIR, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def test_the_rotate_service_names_the_log_under_the_state_dir_and_the_default_settings():
+    text = read_deploy("deploy/watchwire-logrotate.service")
+    rows = text.splitlines()
+    assert "ExecStart=@PYTHON@ @APP_DIR@/deploy/rotate_log.py @STATE_DIR@/watchwire-mcp.log" in rows
+    for row in ROTATE_DEFAULTS:
+        assert row in rows, row
+
+
+def test_the_rotate_timer_is_hourly_and_persistent():
+    rows = read_deploy("deploy/watchwire-logrotate.timer").splitlines()
+    assert "OnCalendar=hourly" in rows
+    assert "Persistent=true" in rows
+    assert "WantedBy=timers.target" in rows
+
+
+def test_deploy_renders_enables_and_probes_the_rotate_timer():
+    text = read_deploy("deploy/deploy.sh")
+    assert 'render_unit watchwire-logrotate.service watchwire-logrotate.service' in text
+    assert 'render_unit watchwire-logrotate.timer watchwire-logrotate.timer' in text
+    rows = text.splitlines()  # whole command rows: the header comment names both commands too
+    assert "remote 'systemctl --user enable --now watchwire-logrotate.timer'" in rows
+    assert "remote 'state=$(systemctl --user is-active watchwire-logrotate.timer || true)" in rows
+    assert '[ "$state" = active ] || { echo "watchwire-logrotate.timer is not active: the log would never rotate"; exit 1; }\'' in rows
+    assert text.index("daemon-reload") < text.index("enable --now watchwire-logrotate.timer")
+
+
+@pytest.mark.parametrize("name", ["deploy/watchwire-logrotate.service", "deploy/watchwire-logrotate.timer"])
+def test_every_token_in_the_rotate_templates_is_one_deploy_replaces(name):
+    """The sed program deploy.sh runs for every unit, applied to the rotate templates."""
+    import subprocess
+    with open(os.path.join(APP_DIR, "deploy", "deploy.sh"), encoding="utf-8") as fh:
+        line = next(text for text in fh if text.startswith("sed -e") and "@OWNER@" in text)
+    program = line.split(' "$1/deploy/$2"')[0] + ' "$2"'
+    args = ["app", os.path.basename(name), "u", "py", "state", "8791", "w.example.test", "node-a",
+            "relay@node-a", "ops", "servers:", "urls:", "probes:", "tags:"]
+    done = subprocess.run(["bash", "-uc", program, "bash", *args], capture_output=True, text=True, check=True,
+                          cwd=os.path.join(APP_DIR, "deploy"))
+    body = [row for row in done.stdout.splitlines() if not row.startswith("#")]  # comments name the tokens
+    assert not [row for row in body if re.search(r"@[A-Z_]+@", row)]
+
+
+def test_the_pusher_rotation_examples_hold_the_settings_and_the_hourly_schedule():
+    service = read_deploy("pusher/watchwire-push-rotate.service.example").splitlines()
+    for row in ROTATE_DEFAULTS:
+        assert row in service, row
+    assert "ExecStart=<python-path> <rotate-script-path> <log-path>" in service
+    timer = read_deploy("pusher/watchwire-push-rotate.timer.example").splitlines()
+    assert "OnCalendar=hourly" in timer
+    plist = read_deploy("pusher/watchwire-push-rotate.plist.example")
+    for key, value in (("WATCHWIRE_LOG_MAX_BYTES", "10485760"), ("WATCHWIRE_LOG_KEEP", "5"),
+                       ("WATCHWIRE_LOG_MAX_DAYS", "14")):
+        assert f"<key>{key}</key>\n        <string>{value}</string>" in plist, key
+    assert "<integer>3600</integer>" in plist
+    assert "<string>&lt;stdout-log-path&gt;</string>" in plist
+    assert "<string>&lt;stderr-log-path&gt;</string>" in plist
+
+
+def test_container_logs_rotate_by_the_runtime_json_file_caps(service):
+    # The container runtime keeps the log, not rotate_log.py: cap it at 10 MiB and 5 files, as the docs say.
+    assert service["logging"] == {"driver": "json-file", "options": {"max-size": "10m", "max-file": "5"}}

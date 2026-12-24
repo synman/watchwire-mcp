@@ -108,6 +108,10 @@ Each row gives the symptom, the cause and where the cause is proven, and the fix
 | A wake was not delivered | The whisper writer failed, or the status was one of `rejected`, `error`, `failed`, `invalid_to`, `target_not_live`. The log says `wake writer failed: <ExceptionType>` or `wake to=<owner> ok=False status=<status>` (`watchwire_mcp/wake.py` `send`). The poller keeps the change and sends it again on a later poll (`poller.py` `step`). | Check that the owner session is live. The change is sent again automatically. |
 | The log repeats `wake agent send failed cause=http_400 refusal=<text>` | The host's federation daemon refused the send, and `<text>` is its own reason (`watchwire_mcp/wake.py` `_refusal`). `No remote federation connection for host <host>` means the daemon was never paired with the owner's host. | Pair the two hosts. The poller retries until the send lands or the watch is removed. |
 
+## Log file keeps growing or the disk is full
+
+A log that does not shrink means rotation has not run. On the service host, run `systemctl --user is-active watchwire-logrotate.timer`. If it does not answer `active`, run `systemctl --user enable --now watchwire-logrotate.timer`; deploy probes this same state (`deploy/deploy.sh`, the probe that the timer is active). On a Linux pusher, check `watchwire-push-rotate.timer` the same way. On macOS, check the agent with `launchctl print gui/$(id -u)/com.example.watchwire-push-rotate`. Rotation keeps 5 compressed files of 10 MiB each at most and deletes any older than 14 days (`deploy/rotate_log.py`). To rotate now, see the Log rotation section of the operators guide.
+
 ## Pusher startup and config
 
 The pusher exits with code 2 on a config error, and it prints the error to stderr (`pusher/watch_push.py` `main`). With `KeepAlive` in the plist, launchd starts it again each time.

@@ -1,0 +1,12 @@
+# systemd user timer for watchwire-push-rotate.service.example. Copy to
+# ~/.config/systemd/user/watchwire-push-rotate.timer, then run
+# systemctl --user enable --now watchwire-push-rotate.timer
+[Unit]
+Description=Hourly rotation of the watchwire pusher log
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

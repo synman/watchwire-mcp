@@ -9,7 +9,7 @@ How to run the service and the pusher day to day, and how each source behaves. N
 | Service | The service host, user unit `watchwire-mcp-http.service` | Polls every watch, stores pushed reports, wakes owners | `deploy/watchwire-mcp.service` |
 | Port | `127.0.0.1:8791` by default | Loopback only; the ingress route is added by the ingress owner | `watchwire_mcp/config.py` `port()`; unit header comment |
 | Public host | `WATCHWIRE_PUBLIC_HOST`, unset by default | The hostname the ingress serves the service at. It feeds the allowed Host headers and `NO_PROXY`. The deploy unit sets it from `WATCHWIRE_DEPLOY_PUBLIC_HOST` | `watchwire_mcp/config.py` `public_host()`; `deploy/watchwire-mcp.service` |
-| State | `~/.watchwire-mcp/` by default: `watchwire.db`, `watchwire-mcp.log`, `backups/` | The SQLite store, the log, and backups kept by deploy | `config.py` `db_path()`; `deploy/deploy.sh` step 2 |
+| State | `~/.watchwire-mcp/` by default: `watchwire.db`, `watchwire-mcp.log`, `watchwire-mcp.log.1.gz` to `watchwire-mcp.log.5.gz` (rotated), `backups/` | The SQLite store, the log, and backups kept by deploy | `config.py` `db_path()`; `deploy/deploy.sh` step 2 |
 | Pusher | A launchd agent or systemd user unit on a node, running `pusher/watch_push.py` | Runs the node's checks and pushes the results | `pusher/watchwire-push.plist.example` |
 
 ### Data flow
@@ -19,6 +19,12 @@ How to run the service and the pusher day to day, and how each source behaves. N
 3. The next cycle runs that list, so a new check first runs one cycle after the push that brought it (proof: `watch_push.py` `run_cycle` replaces `state["checks"]` from the answer).
 4. The service polls each active process watch at most once per 60 s and compares the stored report with the last state it saw (proof: `watchwire_mcp/engine.py` `_poll_one`; `watchwire_mcp/adapters/process.py` `snapshot`, `diff`).
 5. A change becomes a line. The poller groups lines by owner and sends one `task` whisper per owner, from `WATCHWIRE_SENDER` (proof: `watchwire_mcp/poller.py` `step`; `watchwire_mcp/wake.py` `send`; `config.py` `SENDER`).
+
+## Log rotation
+
+`watchwire-mcp.log` is rotated by `watchwire-logrotate.timer`, which runs hourly on a deployed service (`deploy/rotate_log.py`). A log at or over 10 MiB is copied to `watchwire-mcp.log.1.gz`, the older copies shift up, and the live log is truncated in place, so the server keeps writing to the same file. Five rotated files are kept, and a rotated file older than 14 days is deleted. Lines written between the copy and the truncate are lost: the window is one copy of the file.
+
+To rotate now: `python3 ~/watchwire-mcp/deploy/rotate_log.py ~/.watchwire-mcp/watchwire-mcp.log`. To read a rotated file: `gzip -dc ~/.watchwire-mcp/watchwire-mcp.log.1.gz`.
 
 ## Timings
 

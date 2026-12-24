@@ -42,7 +42,10 @@
 #      watchwire-mcp.prev-<old sha12>-<time> in the same step that puts the new tree in place.
 #   4. Renders deploy/watchwire-mcp.service (its @APP_DIR@, @PYTHON@, @STATE_DIR@, @PORT@, @PUBLIC_HOST@ and @MCP_SERVERS@ tokens) into
 #      ~/.config/systemd/user/watchwire-mcp-http.service, daemon-reloads and STARTS it. It does
-#      not enable it: enabling at boot is the operator's own step.
+#      not enable it: enabling at boot is the operator's own step. The same step renders
+#      deploy/watchwire-logrotate.service and .timer (same tokens) into ~/.config/systemd/user/,
+#      daemon-reloads, then runs `systemctl --user enable --now watchwire-logrotate.timer`, which
+#      rotates the log hourly (deploy/rotate_log.py) and survives reboots.
 #   5. Probes: an MCP initialize to http://127.0.0.1:<port>/mcp naming watchwire-mcp at the
 #      version in pyproject.toml at that commit (retried while the server comes up); then
 #      `systemctl --user show` ActiveState, SubState, MainPID, NRestarts and ExecMainStatus,
@@ -57,6 +60,8 @@
 # Effects beyond this unit, disclosed: `systemctl --user daemon-reload` is
 # manager-wide. It re-reads every unit file of the user's systemd manager. It restarts nothing, but a unit file
 # edited on disk and not yet reloaded takes effect at that unit's next start from then on.
+# `enable --now watchwire-logrotate.timer` turns on hourly log rotation at every boot. It rotates
+# and truncates ~/.watchwire-mcp/watchwire-mcp.log in place; it never restarts the server.
 #
 # Idempotent: a rerun at the same commit while the unit runs ships nothing,
 # and only probes. A different commit while the unit
@@ -241,15 +246,27 @@ echo "    ~/$3 now at $(cat "$3/'"$MARKER"'")"' "$STAGING" "$SHA" "$REMOTE_APP"
     fi
 fi
 
-step "remote: install the unit file from ~/$REMOTE_APP into ~/.config/systemd/user/"
-remote 'mkdir -p .config/systemd/user "$5"
+# render_unit <template> <installed name>: renders deploy/<template> from ~/$REMOTE_APP with the same
+# sed tokens for every unit, into ~/.config/systemd/user/<installed name>.
+render_unit() {
+    local tmpl="$1" inst="$2"
+    remote 'mkdir -p .config/systemd/user "$5"
 sed -e "s|@APP_DIR@|%h/$1|g" -e "s|@PYTHON@|%h/$4|g" -e "s|@STATE_DIR@|%h/$5|g" -e "s|@PORT@|$6|g" -e "s|@PUBLIC_HOST@|$7|g" -e "s|@HOSTS@|$8|g" -e "s|@SENDER@|$9|g" -e "s|@OWNER@|${10}|g" -e "s|@MCP_SERVERS@|${11#servers:}|g" -e "s|@MCP_URLS@|${12#urls:}|g" -e "s|@PROBE_HOSTS@|${13#probes:}|g" -e "s|@AGENT_TAGS@|${14#tags:}|g" "$1/deploy/$2" > ".config/systemd/user/$3.new"
 chmod 0644 ".config/systemd/user/$3.new"
 mv ".config/systemd/user/$3.new" ".config/systemd/user/$3"
-sha256sum ".config/systemd/user/$3"' "$REMOTE_APP" "$UNIT_FILE" "$UNIT" "$REMOTE_PY" "$REMOTE_STATE" "$PORT" "$PUBLIC_HOST" "$HOSTS" "$SENDER" "$OWNER" "servers:$MCP_SERVERS" "urls:$MCP_URLS" "probes:$PROBE_HOSTS" "tags:$AGENT_TAGS"  # ssh drops an empty argument, so each optional value carries a prefix
+sha256sum ".config/systemd/user/$3"' "$REMOTE_APP" "$tmpl" "$inst" "$REMOTE_PY" "$REMOTE_STATE" "$PORT" "$PUBLIC_HOST" "$HOSTS" "$SENDER" "$OWNER" "servers:$MCP_SERVERS" "urls:$MCP_URLS" "probes:$PROBE_HOSTS" "tags:$AGENT_TAGS"  # ssh drops an empty argument, so each optional value carries a prefix
+}
+
+step "remote: install the unit file and the log rotation service and timer from ~/$REMOTE_APP into ~/.config/systemd/user/"
+render_unit "$UNIT_FILE" "$UNIT"
+render_unit watchwire-logrotate.service watchwire-logrotate.service
+render_unit watchwire-logrotate.timer watchwire-logrotate.timer
 
 step "remote: systemctl --user daemon-reload"
 remote 'systemctl --user daemon-reload'
+
+step "remote: enable and start the hourly log rotation timer"
+remote 'systemctl --user enable --now watchwire-logrotate.timer'
 
 step "remote: systemctl --user start $UNIT (not enable)"
 # From here on, a failed probe must never leave the new unit running unannounced:
@@ -331,6 +348,12 @@ tail -n 200 "$HOME/$state/watchwire-mcp.log" | grep -q "watchwire-mcp starting p
 echo "    database present; log shows watchwire-mcp starting port=$port"' "$PORT" "$REMOTE_STATE"
 
 trap - EXIT
+
+step "probe: watchwire-logrotate.timer is active, so the log rotates"
+remote 'state=$(systemctl --user is-active watchwire-logrotate.timer || true)
+echo "    watchwire-logrotate.timer: $state"
+[ "$state" = active ] || { echo "watchwire-logrotate.timer is not active: the log would never rotate"; exit 1; }'
+
 step "done"
 [[ "$SKIP_SHIP" == "yes" ]] && echo "    (nothing shipped: the commit below is what ~/$REMOTE_APP/$MARKER says)"
 echo "    $UNIT runs commit $SHA (watchwire-mcp $VERSION) on 127.0.0.1:$PORT."

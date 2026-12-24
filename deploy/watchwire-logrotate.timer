@@ -1,0 +1,12 @@
+# Tracked template of the timer that runs watchwire-logrotate.service hourly. deploy/deploy.sh installs
+# it at ~/.config/systemd/user/watchwire-logrotate.timer and enables it with --now.
+
+[Unit]
+Description=Hourly rotation of the watchwire-mcp log
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

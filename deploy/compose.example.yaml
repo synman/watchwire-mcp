@@ -10,6 +10,11 @@ services:
     network_mode: host
     user: "1000:1000"
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     labels:
       example.auto-update: "false"
     environment:

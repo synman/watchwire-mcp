@@ -64,15 +64,15 @@ WATCHWIRE_DEPLOY_HOST=<ssh-destination> WATCHWIRE_DEPLOY_PUBLIC_HOST=<service-ho
 
 - `git status --short deploy/` must print nothing. Deploy refuses when `deploy/` differs from the commit (proof: `deploy/deploy.sh` local step).
 - `<sha>` is a hex commit id of 7 to 40 digits. A ref such as `HEAD` is refused, and deploy refuses unless `HEAD` is that commit (proof: `deploy/deploy.sh` lines that check `EXPECT`).
-- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.3.4) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
+- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.3.5) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
 
 What deploy does, in order (proof: `deploy/deploy.sh` header and steps):
 
 1. Ships only when the unit is not installed, or is installed and `inactive` or `failed`. A unit that is active at this commit is probed and not shipped again.
 2. Backs up the store with keep 7 before it replaces an earlier archive.
 3. Ships the committed tree into `~/watchwire-mcp`. It refuses a directory it did not create. It renames an old tree aside and never deletes it.
-4. Renders the unit into `~/.config/systemd/user/watchwire-mcp-http.service`, runs `systemctl --user daemon-reload`, and starts the unit. It does not enable it.
-5. Probes: the MCP initialize names `watchwire-mcp` at the version in `pyproject.toml`; the unit is active and running with MainPID and NRestarts 0, held for 10 s; the MainPID carries `WATCHWIRE_PORT`; the only listener is `127.0.0.1:<port>`; the state directory holds the database, and the log names the starting port.
+4. Renders the unit into `~/.config/systemd/user/watchwire-mcp-http.service`, runs `systemctl --user daemon-reload`, and starts the unit. It does not enable it. It also renders `watchwire-logrotate.service` and `watchwire-logrotate.timer` and runs `systemctl --user enable --now watchwire-logrotate.timer`, which rotates the log hourly (10 MiB cap, 5 rotated files, 14 days).
+5. Probes: the MCP initialize names `watchwire-mcp` at the version in `pyproject.toml`; the unit is active and running with MainPID and NRestarts 0, held for 10 s; the MainPID carries `WATCHWIRE_PORT`; the only listener is `127.0.0.1:<port>`; the state directory holds the database, the log names the starting port, and `watchwire-logrotate.timer` reads `active`.
 
 If a probe fails after the start, deploy stops the unit so nothing half-checked keeps running (proof: `deploy/deploy.sh` `on_fail`).
 
@@ -125,6 +125,8 @@ Refusals you may meet:
 
    **Success signal:** the stderr log gains a `cycle node=<node> ... pushed=True` line about every `interval` seconds. Without `check_cache` the first push is empty: the service's answer brings the check list, so the checks run from the second cycle on. With `check_cache` set, a restart runs the saved list from its first cycle, and the log shows `loaded <n> cached checks` (proof: `watch_push.py` `new_state`, `load_cached_checks`, `run_cycle`).
 
+7. Rotate the pusher's two logs. Copy `pusher/watchwire-push-rotate.plist.example` to `~/Library/LaunchAgents/com.example.watchwire-push-rotate.plist`, replace `<python-path>`, `<rotate-script-path>` (the `deploy/rotate_log.py` in the app directory), `<stdout-log-path>` and `<stderr-log-path>` (the same two files as step 5), set the label, then run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.watchwire-push-rotate.plist`. It runs every 3600 seconds with the same 10 MiB, 5-file and 14-day settings.
+
 ## Install the pusher on a Linux node
 
 Run the pusher as a systemd user unit, from its own directory `~/watchwire-push-app-<sha12>`: a `git archive` of `pusher` and `watchwire_mcp` at the commit, with a `.deployed-sha` marker. Build it from a clone:
@@ -132,7 +134,7 @@ Run the pusher as a systemd user unit, from its own directory `~/watchwire-push-
 ```bash
 sha=$(git rev-parse --short=12 HEAD)
 mkdir ~/watchwire-push-app-$sha
-git archive HEAD pusher watchwire_mcp | tar -x -C ~/watchwire-push-app-$sha
+git archive HEAD pusher watchwire_mcp deploy/rotate_log.py | tar -x -C ~/watchwire-push-app-$sha
 echo $sha > ~/watchwire-push-app-$sha/.deployed-sha
 ```
 
@@ -143,6 +145,7 @@ Upgrading the pusher this way never stops the service.
 3. Copy `pusher/watchwire-push.service.example` to `~/.config/systemd/user/watchwire-push.service`. Replace every placeholder: `<python-path>`, `<script-path>` (the absolute path to `pusher/watch_push.py`), `<config-path>` and `<log-path>`.
    With no vault, give the pusher the service's admin token: write the line `WATCHWIRE_ADMIN_TOKEN=<token>` to a file of its own with mode 600, such as `~/.config/watchwire-push/env`, and add `EnvironmentFile=%h/.config/watchwire-push/env` under `[Service]`.
 4. Run `systemctl --user daemon-reload`, then `systemctl --user enable --now watchwire-push.service`. Run `loginctl enable-linger` once, so systemd starts your user units at boot and not only when you log in.
+5. Rotate the pusher's log. Copy `pusher/watchwire-push-rotate.service.example` to `~/.config/systemd/user/watchwire-push-rotate.service` and `pusher/watchwire-push-rotate.timer.example` to `~/.config/systemd/user/watchwire-push-rotate.timer`. In the service, replace `<python-path>`, `<rotate-script-path>` (the `deploy/rotate_log.py` in the app directory) and `<log-path>` (the same file as step 3). Then run `systemctl --user daemon-reload` and `systemctl --user enable --now watchwire-push-rotate.timer`. It rotates hourly with the same 10 MiB, 5-file and 14-day settings.
 
 **Success signal:** the log gains a `cycle node=<node> ... pushed=True` line about every `interval` seconds. The service's `reports` row for the node then carries the check names.
 
@@ -190,6 +193,8 @@ The root `Dockerfile` builds an image with the service, the pusher and `gh`. It 
 `network_mode: host` lets the service reach a delivery agent on the host's loopback, and keeps its own port on loopback. The secret names must be the setting names, because the service reads `/run/secrets/<setting>` (proof: `watchwire_mcp/config.py` `load_secret_files`). For `github` watches add a third secret with the target `GH_TOKEN`.
 
 `deploy/compose.example.yaml` is a fuller example, with a health check, a server list and a bearer for one server. Every host name in it is made up, so copy the shape and put in your own values.
+
+The container's log is not rotated by `rotate_log.py`. `deploy/compose.example.yaml` caps it with the runtime's `json-file` driver: `max-size` `10m` and `max-file` `5`.
 
 ## Let other machines reach the service
 

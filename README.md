@@ -70,7 +70,7 @@ WATCHWIRE_HOSTS=node-a WATCHWIRE_SENDER=watchwire@node-a \
   WATCHWIRE_AGENT_URL=http://127.0.0.1:8792 python -m watchwire_mcp.server
 ```
 
-It is up when it logs `watchwire-mcp starting port=8791`.
+It is up when it logs `watchwire-mcp starting port=8791`. A deployed service rotates its log hourly (10 MiB cap, 5 compressed files kept, 14 days); see the Log rotation section of `docs/operators-guide.md`.
 
 **4. Terminal 3, a job, a watch on it, and the pusher that checks it.**
 
