@@ -107,7 +107,10 @@ def test_every_backticked_name_and_phrase_exists_in_the_serving_source():
               if re.fullmatch(r"[a-z][a-z0-9_]*", span) or " " in span]
     assert len(tokens) >= 25, len(tokens)
     source = serving_source()
-    assert [token for token in tokens if token not in source] == []
+    # A whole-name match: a name cut short in the skill must not pass as part of a longer one in the source.
+    missing = [token for token in tokens
+               if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(token) + r"(?![A-Za-z0-9_])", source)]
+    assert missing == []
 
 
 def test_every_check_kind_and_source_is_named_in_the_skill():

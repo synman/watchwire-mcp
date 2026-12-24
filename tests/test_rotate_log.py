@@ -343,6 +343,22 @@ def test_a_log_another_run_holds_is_left_alone(rot, logdir, monkeypatch, capsys)
     assert capsys.readouterr().err.strip() == "skipped w.log reason=another run holds it"
 
 
+def test_a_log_another_run_holds_with_a_shared_lock_is_left_alone_too(rot, logdir, monkeypatch, capsys):
+    # The run must ask for the lock alone. A run that asked to share it would get in beside this holder.
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    log = logdir / "w.log"
+    log.write_bytes(b"held\n")
+    other = os.open(rot.lock_path(str(log)), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(other, fcntl.LOCK_SH)
+        assert rot.main([str(log)]) == 0
+    finally:
+        os.close(other)
+    assert log.read_bytes() == b"held\n"
+    assert listing(logdir) == ["w.log"]
+    assert capsys.readouterr().err.strip() == "skipped w.log reason=another run holds it"
+
+
 def test_two_logs_in_one_directory_do_not_lock_each_other_out(rot, logdir, monkeypatch, capsys):
     monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
     server, pusher = logdir / "server.log", logdir / "pusher.log"

@@ -64,7 +64,7 @@ WATCHWIRE_DEPLOY_HOST=<ssh-destination> WATCHWIRE_DEPLOY_PUBLIC_HOST=<service-ho
 
 - `git status --short deploy/` must print nothing. Deploy refuses when `deploy/` differs from the commit (proof: `deploy/deploy.sh` local step).
 - `<sha>` is a hex commit id of 7 to 40 digits. A ref such as `HEAD` is refused, and deploy refuses unless `HEAD` is that commit (proof: `deploy/deploy.sh` lines that check `EXPECT`).
-- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.3.11) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
+- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.3.12) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
 
 What deploy does, in order (proof: `deploy/deploy.sh` header and steps):
 
@@ -194,7 +194,7 @@ The root `Dockerfile` builds an image with the service, the pusher and `gh`. It 
 
 `deploy/compose.example.yaml` is a fuller example, with a health check, a server list and a bearer for one server. Every host name in it is made up, so copy the shape and put in your own values.
 
-The container's log is not rotated by `rotate_log.py`. `deploy/compose.example.yaml` caps it with the runtime's `json-file` driver: `max-size` `10m` and `max-file` `5`.
+The container's log is not rotated by `rotate_log.py`. `deploy/compose.example.yaml` caps it with the runtime's `json-file` driver: `max-size` `10m`, `max-file` `5` and `compress` `true`.
 
 ## Let other machines reach the service
 

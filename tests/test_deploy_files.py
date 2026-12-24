@@ -271,5 +271,7 @@ def test_the_pusher_rotation_examples_hold_the_settings_and_the_hourly_schedule(
 
 
 def test_container_logs_rotate_by_the_runtime_json_file_caps(service):
-    # The container runtime keeps the log, not rotate_log.py: cap it at 10 MiB and 5 files, as the docs say.
-    assert service["logging"] == {"driver": "json-file", "options": {"max-size": "10m", "max-file": "5"}}
+    # The container runtime keeps the log, not rotate_log.py: cap it at 10 MiB and 5 files, as the docs say,
+    # with the rotated files compressed.
+    assert service["logging"] == {"driver": "json-file",
+                                  "options": {"max-size": "10m", "max-file": "5", "compress": "true"}}

@@ -197,8 +197,27 @@ def test_a_tool_crash_is_logged_by_type_only_on_both_sdks(live, monkeypatch, deb
     assert not any("PLANTEDMARK" in line for line in lines)
     assert any("tool watch_list failed error=OperationalError" in line for line in lines)
     if sdk.SDK_MAJOR == 2:
-        assert any(record.name == "mcp.server.mcpserver.server" and "watch_list" in record.getMessage()
-                   for record in caplog.records), "the SDK's own crash line must reach the log"
+        assert any(record.name == "mcp.server.mcpserver.server"
+                   and record.getMessage().startswith("mcp library line withheld file=server.py")
+                   for record in caplog.records), "the SDK's own crash line must have been reached and withheld"
+
+
+@pytest.mark.parametrize("header", ["Host", "Origin"])
+def test_a_refused_host_or_origin_never_reaches_the_log(live, debug_logging, header):
+    import urllib.error
+    import urllib.request
+    value = "canaryhost9" if header == "Host" else "http://canaryorigin7"
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    request = urllib.request.Request(live, data=json.dumps(body).encode(), method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream", header: value})
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(request, timeout=10)
+    refused.value.read()
+    assert refused.value.code in (403, 421)
+    lines = [logging.Formatter().format(record) for record in debug_logging.records]
+    assert not any("canary" in line for line in lines), lines
+    assert any("mcp library line withheld file=transport_security.py" in line for line in lines), \
+        "the SDK's own refusal line must have been reached and withheld"
 
 
 def test_a_rejected_request_never_puts_its_body_in_the_log(live, debug_logging):
@@ -352,7 +371,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.3.11"
+    assert sdk_names.server_version(mcp) == "0.3.12"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]

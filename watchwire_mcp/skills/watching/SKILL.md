@@ -121,7 +121,8 @@ Process lines:
 Other lines:
 
 - "EXPIRED <watch-id>": the watch's `days` ran out. The watch is closed.
-- "CLOSED <watch-id>": a `once` watch ended after its first wake.
+- "CLOSED <watch-id>": the watch ended. Either it was a `once` watch and this was its first wake, or the record it watched closed.
+- "STOPPED <watch-id>": the service stopped the watch and will not poll it again. The line says why: it failed 3 times, it was rate limited, its source is unknown or its target is unusable. Add the watch again once the cause is fixed.
 
 Rules for every wake:
 

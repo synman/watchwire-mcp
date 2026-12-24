@@ -43,23 +43,11 @@ def skills_served():
     return skills_extension()[0] is not None
 
 
-class _CrashTextDropper(logging.Filter):
-    """Keeps the SDK's line that a tool crashed and drops the traceback, which holds the exception's own text."""
-
-    def filter(self, record):
-        if record.exc_info or record.exc_text or record.stack_info:
-            record.exc_info = None
-            record.exc_text = None
-            record.stack_info = None
-        return True
-
-
-_CRASH_TEXT_DROPPER = _CrashTextDropper()
 _SDK_DIR = os.path.dirname(os.path.abspath(_sdk_package.__file__)) + os.sep
 
 
 class _RootLibraryText(logging.Filter):
-    """Withholds the text of a record made by a file of the SDK. On 1.x those hold a rejected request."""
+    """Withholds the text of a record made by a file of the SDK: it can hold a rejected request or a caller's header."""
 
     def filter(self, record):
         if os.path.abspath(record.pathname).startswith(_SDK_DIR):
@@ -78,9 +66,11 @@ _factory_set = False
 
 
 def _withhold_sdk_text_everywhere():
-    """mcp 1.x: every record made by a file of the SDK, on any logger, is logged with its text withheld.
+    """Every record made by a file of the SDK, on any logger and either SDK line, is logged with its text withheld.
 
-    Its loggers write caller text at WARNING and ERROR: a request it could not read, a tool name it does not know.
+    Its loggers write caller text at WARNING and ERROR: a request it could not read, a tool name it does not know,
+    a Host or Origin header it refused, a crash's own message. The rule is by file, never by logger name, so a
+    logger the SDK adds later is covered too.
     """
     global _factory_set
     if _factory_set:
@@ -104,14 +94,11 @@ def make_server(name, instructions, version, skills_dir):
     skills, why = skills_extension()
     if skills is None:
         sys.stderr.write("watchwire-mcp: skills are not served: %s\n" % why)
+    _withhold_sdk_text_everywhere()
     if SDK_MAJOR == 2:
-        sdk_log = logging.getLogger("mcp.server.mcpserver.server")
-        sdk_log.setLevel(logging.WARNING)
-        if _CRASH_TEXT_DROPPER not in sdk_log.filters:
-            sdk_log.addFilter(_CRASH_TEXT_DROPPER)
+        logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
         extensions = [skills(skills_dir)] if skills is not None else []
         return _Server(name, instructions=instructions, version=version, subscriptions=False, extensions=extensions)
-    _withhold_sdk_text_everywhere()
     mcp = _Server(name, instructions=instructions, stateless_http=True)
     mcp._mcp_server.version = version
     return mcp
