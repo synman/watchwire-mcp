@@ -489,7 +489,8 @@ def _test_files_matching(pattern):
 
 
 def test_no_test_reloads_a_module_that_others_import_names_from():
-    # Every test file is read, this one too: it once held the defect.
+    # Every test file in this directory is read, this one too: it once held the defect. Only a call by
+    # the name reload is seen. A renamed import of it is not.
     found = _test_files_matching(r"\breload\(")
     # test_config.py reloads config inside one fixture, which puts every original object back afterwards.
     assert found == {"test_config.py": 1}, found
@@ -497,9 +498,12 @@ def test_no_test_reloads_a_module_that_others_import_names_from():
 
 def test_every_place_a_test_swaps_or_drops_a_loaded_module_is_listed():
     # Dropping a module and importing it again makes second objects, the same as a reload. This cannot tell
-    # a safe swap from an unsafe one, so it lists every site: a new one fails here and is read by a person.
-    # Covered forms: pop, del, item assignment, and monkeypatch setitem or delitem. An alias of the module
-    # table is not seen.
+    # a safe swap from an unsafe one, so it lists the sites it can see: a new one fails here and is read by
+    # a person. It is a tripwire for the common spellings, not a proof that no test swaps a module.
+    # Seen: pop, del, item assignment with a plain key, and monkeypatch setitem or delitem.
+    # Not seen: the module table under another name, clear, update, setdefault, popitem, mock.patch.dict,
+    # a key that itself holds a bracket, a tuple assignment, a loader's exec_module, a test file in a
+    # subdirectory, and a swap that replaces a listed site and keeps the count.
     table = r"sys\.modules"
     forms = [table + r"\.pop\b", r"\bdel\s+" + table, table + r"\[[^\]\n]+\]\s*=(?!=)",
              r"\b(?:set|del)item\(\s*" + table]

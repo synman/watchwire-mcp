@@ -403,23 +403,37 @@ def test_push_adds_the_config_url_host_to_no_proxy(monkeypatch):
     assert os.environ["no_proxy"] == "watch.example.test"
 
 
-def test_a_push_leaves_no_proxy_value_behind_for_the_next_test(request):
-    from conftest import kept_proxy_env
-    assert "proxy_env_does_not_leak" in request.fixturenames
-    with kept_proxy_env():
-        os.environ.pop("NO_PROXY", None)
-        os.environ.pop("no_proxy", None)
-        with kept_proxy_env():
+def test_a_test_leaves_no_proxy_value_behind_even_past_monkeypatch():
+    # Drives the two hooks in conftest.py themselves, in the order pytest runs them around one test.
+    import types
+
+    import conftest
+    saved = {key: os.environ.get(key) for key in conftest.PROXY_ENV}
+    try:
+        for start in ({}, {"NO_PROXY": "localhost"}):
+            for key in conftest.PROXY_ENV:
+                os.environ.pop(key, None)
+            os.environ.update(start)
+            item = types.SimpleNamespace(stash=pytest.Stash())
+            next(conftest.pytest_runtest_setup(item))
             watch_push.push("node-a", "https://watch.example.test/watchwire-mcp", {"a": True},
                             client_factory=FakeClient)
-            assert os.environ["no_proxy"] == "watch.example.test"
-        assert "NO_PROXY" not in os.environ and "no_proxy" not in os.environ
-        os.environ["NO_PROXY"] = "localhost"
-        with kept_proxy_env():
-            watch_push.push("node-a", "https://watch.example.test/watchwire-mcp", {"a": True},
-                            client_factory=FakeClient)
-            assert os.environ["NO_PROXY"] == "localhost,watch.example.test"
-        assert os.environ["NO_PROXY"] == "localhost" and "no_proxy" not in os.environ
+            patch = pytest.MonkeyPatch()
+            patch.setenv("NO_PROXY", "set-by-the-test")
+            teardown = conftest.pytest_runtest_teardown(item)
+            next(teardown)
+            patch.undo()
+            assert "watch.example.test" in os.environ["NO_PROXY"]
+            with pytest.raises(StopIteration):
+                next(teardown)
+            assert {key: os.environ.get(key) for key in conftest.PROXY_ENV} == {
+                "NO_PROXY": start.get("NO_PROXY"), "no_proxy": None}
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def test_push_does_not_duplicate_the_config_url_host_in_no_proxy(monkeypatch):

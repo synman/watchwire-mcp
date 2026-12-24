@@ -1,6 +1,5 @@
 """Shared test setup: a taken secret cache never leaks from one test into the next."""
 
-import contextlib
 import os
 
 import pytest
@@ -19,25 +18,30 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "real_regex_limit: keep the service's own regex time limit")
 
 
-@contextlib.contextmanager
-def kept_proxy_env():
-    """The pusher and the service add hosts to these two variables in os.environ itself. monkeypatch records
-    nothing for a variable it found unset, so the value is put back here."""
-    before = {key: os.environ.get(key) for key in ("NO_PROXY", "no_proxy")}
+# The pusher and the service add hosts to these two variables in os.environ itself. monkeypatch records nothing
+# for a variable it found unset, and it puts back whatever it found, a value the code wrote included. So the
+# values are taken before any fixture is set up and put back after every fixture is torn down. A fixture could
+# not do that: it would be torn down before monkeypatch.
+PROXY_ENV = ("NO_PROXY", "no_proxy")
+_proxy_env_before = pytest.StashKey()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    item.stash[_proxy_env_before] = {key: os.environ.get(key) for key in PROXY_ENV}
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
     try:
-        yield
+        return (yield)
     finally:
-        for key, value in before.items():
+        for key, value in item.stash.get(_proxy_env_before, {}).items():
             if value is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-
-
-@pytest.fixture(autouse=True)
-def proxy_env_does_not_leak():
-    with kept_proxy_env():
-        yield
 
 
 @pytest.fixture(autouse=True)
