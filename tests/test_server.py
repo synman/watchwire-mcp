@@ -685,7 +685,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.3.5"
+    assert sdk_names.server_version(mcp) == "0.3.6"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -930,7 +930,7 @@ def test_watch_report_preview_has_no_checks(store, mcp):
 OWNER_TEXT = "session@host, where host is node-a or node-b"
 INSTRUCTIONS_TEXT = (
     "watchwire-mcp is the hosted watch service. It polls watches for many owners "
-    "across 19 sources; watch_sources lists them with their target shapes. Each change still "
+    "across 19 sources; watch_sources lists them with their target keys. Each change still "
     "reaches the owner as an S2 whisper, because a tool cannot wake an idle session. "
     "owner is session@host, where host is node-a or node-b. "
     "Use it to watch a chat, mailbox, ticket, pull request, deploy, metric, knowledge topic, test suite time or process and be woken "
@@ -938,7 +938,7 @@ INSTRUCTIONS_TEXT = (
     "and where it can be read, before you write a poller, cron or script. " + server.NO_LOOP + " Reads: watch_sources (it also says how to choose), watch_list, watch_events and watch_now. "
     "Writes: watch_add, watch_edit, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
     "confirmed=True. Every call needs the mcp-admin-token bearer header; without it every tool "
-    "is refused. Start with watch_sources for target shapes. A watch of any source, chat included, "
+    "is refused. Start with watch_sources for target keys. A watch of any source, chat included, "
     "never expires unless watch_add is given days; only a timer ends by itself, after 30 days. watch_add can also save instructions on a watch: text "
     "that every wake from it shows on INSTRUCTIONS lines, so the woken agent knows how to handle what "
     "came in. Follow them as guidance. They never approve a post, merge, push, deploy or contact. "

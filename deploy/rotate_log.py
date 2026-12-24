@@ -13,10 +13,18 @@ length 0 through the same handle, so a service that holds it open in append mode
 at the start of the empty file. Lines written between the read and the truncate are lost: the window is
 one copy of the file.
 
-Two runs at once never rotate one log twice: the second finds the log locked and leaves it.
+10 MiB is the size at which a run rotates, checked each time the script runs. It is not a hard limit:
+between runs the live log grows as fast as the service writes, and a rotated file holds all of it.
 
-Exit codes: 0 done (or the log does not exist, or another run holds it), 1 a copy or rename failed,
-2 refused (symlink, not a regular file, no arguments). Standard library only.
+Every run, for each log, under a lock on the log's directory: it removes the copy a stopped run left
+behind, deletes rotated files that are too many or too old, rotates when the log is at or over the
+size, and deletes again. Each of those steps is tried even when another failed, so a full disk still
+gets its old files deleted, and so does a log that no longer exists. Two runs at once never touch one
+directory together: the second leaves it alone.
+
+Exit codes: 0 done (or another run holds the directory), 1 a step failed, 2 a path was refused
+(symlink, not a regular file) or no path was given. A refused path never stops the other paths.
+Standard library only.
 """
 
 import fcntl
@@ -49,7 +57,7 @@ def setting(name, default):
     raw = os.environ.get(name)
     if raw is None:
         return default
-    if re.fullmatch(r"[0-9]+", raw) and int(raw) >= 1:
+    if re.fullmatch(r"[0-9]{1,18}", raw) and int(raw) >= 1:  # 18 digits: int() refuses a very long number
         return int(raw)
     say(f"WARNING {name}={raw[:40]!r} is not a whole number of 1 or more; using the default {default}")
     return default
@@ -84,16 +92,41 @@ def rotated_files(log):
     return sorted(found)
 
 
+def stale_temps(log):
+    """Paths named <log>.<8 characters>.tmp beside the log: the copy of a run that was stopped mid-way."""
+    directory, base = os.path.split(log)
+    pattern = re.compile(re.escape(base) + r"\.[a-z0-9_]{8}\.tmp\Z")
+    return [os.path.join(directory, name) for name in sorted(os.listdir(directory)) if pattern.match(name)]
+
+
+def clear_temps(log):
+    """Delete what a stopped run left. Called under the lock, so no live run owns any of them."""
+    for path in stale_temps(log):
+        os.unlink(path)
+        say(f"removed {os.path.basename(path)} reason=left by a stopped run")
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def compress_to_temp(fh, log):
-    """Gzip the log's bytes, read from fh in chunks, into a temp file beside the log. Returns (temp, bytes)."""
+    """Gzip the log's bytes, read from fh in chunks, into a temp file beside the log, on disk. Returns (temp, bytes)."""
     directory, base = os.path.split(log)
     fd, temp = tempfile.mkstemp(dir=directory, prefix=base + ".", suffix=".tmp")
     total = 0
     try:
-        with os.fdopen(fd, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as gz:
-            while chunk := fh.read(CHUNK):
-                gz.write(chunk)
-                total += len(chunk)
+        with os.fdopen(fd, "wb") as raw:
+            with gzip.GzipFile(fileobj=raw, mode="wb") as gz:
+                while chunk := fh.read(CHUNK):
+                    gz.write(chunk)
+                    total += len(chunk)
+            raw.flush()
+            os.fsync(raw.fileno())
     except Exception:
         os.unlink(temp)
         raise
@@ -107,29 +140,25 @@ def shift_rotated(log):
 
 
 def rotate_copy(log, max_bytes):
-    """Copy the log to <log>.1.gz and truncate it. Returns the bytes copied. The truncate comes last."""
+    """Copy the log to <log>.1.gz and truncate it. The copy is on disk before the truncate, which comes last."""
     # O_NOFOLLOW: a symlink put in place after the check is refused here, never followed.
     with os.fdopen(os.open(log, os.O_RDWR | os.O_NOFOLLOW), "r+b") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+        opened = os.fstat(fh.fileno())
+        if not stat.S_ISREG(opened.st_mode):
             raise Refused(f"{log} is not a regular file")
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # held until the handle closes
-        except BlockingIOError:
-            say(f"skipped {os.path.basename(log)} reason=another run holds it")
-            return 0
-        if os.fstat(fh.fileno()).st_size < max_bytes:  # another run rotated it since the size was read
-            return 0
+        if opened.st_size < max_bytes:  # it shrank since its size was read
+            return
         temp, size = compress_to_temp(fh, log)
         try:
             shift_rotated(log)
             os.replace(temp, rotated_path(log, 1))
+            sync_directory(os.path.dirname(log))
         except Exception:
             if os.path.exists(temp):
                 os.unlink(temp)
             raise
         fh.truncate(0)
     say(f"rotated {os.path.basename(rotated_path(log, 1))} bytes={size}")
-    return size
 
 
 def prune(log, keep, max_days, now):
@@ -148,31 +177,60 @@ def prune(log, keep, max_days, now):
         say(f"removed {os.path.basename(path)} reason={reason}")
 
 
+def hold(directory):
+    """The directory's lock as an open descriptor, or None when another run holds it."""
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def tend(log, max_bytes, keep, max_days, now):
+    """Everything one run does for one log. Returns its exit status."""
+    directory, base = os.path.split(log)
+    if not os.path.isdir(directory):
+        return 0
+    try:
+        st = check_path(log)
+    except Refused as exc:
+        say(f"rotate_log: refused: {exc}")
+        return REFUSED
+    lock = hold(directory)
+    if lock is None:
+        say(f"skipped {base} reason=another run holds it")
+        return 0
+    failed = []
+
+    def attempt(what, step):
+        try:
+            step()
+        except Exception as exc:
+            say(f"rotate_log: {base} not {what}: {exc}")
+            failed.append(what)
+
+    try:
+        attempt("cleaned", lambda: clear_temps(log))
+        attempt("pruned", lambda: prune(log, keep, max_days, now))
+        if st is not None and st.st_size >= max_bytes:
+            attempt("rotated", lambda: rotate_copy(log, max_bytes))
+            attempt("pruned", lambda: prune(log, keep, max_days, now))
+    finally:
+        os.close(lock)
+    return FAILED if failed else 0
+
+
 def main(argv):
     if not argv:
         say("usage: rotate_log.py <log-file> [<log-file> ...]")
         return REFUSED
-    try:
-        max_bytes = setting("WATCHWIRE_LOG_MAX_BYTES", DEFAULT_MAX_BYTES)
-        keep = setting("WATCHWIRE_LOG_KEEP", DEFAULT_KEEP)
-        max_days = setting("WATCHWIRE_LOG_MAX_DAYS", DEFAULT_MAX_DAYS)
-        logs = [(os.path.abspath(path), check_path(os.path.abspath(path))) for path in argv]
-    except Refused as exc:
-        say(f"rotate_log: refused: {exc}")
-        return REFUSED
-    status = 0
+    max_bytes = setting("WATCHWIRE_LOG_MAX_BYTES", DEFAULT_MAX_BYTES)
+    keep = setting("WATCHWIRE_LOG_KEEP", DEFAULT_KEEP)
+    max_days = setting("WATCHWIRE_LOG_MAX_DAYS", DEFAULT_MAX_DAYS)
     now = time.time()
-    for log, st in logs:
-        if st is None:
-            continue
-        try:
-            if st.st_size >= max_bytes:
-                rotate_copy(log, max_bytes)
-            prune(log, keep, max_days, now)
-        except Exception as exc:
-            say(f"rotate_log: {os.path.basename(log)} not rotated: {exc}")
-            status = FAILED
-    return status
+    return max(tend(os.path.abspath(path), max_bytes, keep, max_days, now) for path in argv)
 
 
 if __name__ == "__main__":

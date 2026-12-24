@@ -59,7 +59,7 @@ _SDK_DIR = os.path.dirname(os.path.abspath(_sdk_package.__file__)) + os.sep
 
 
 class _RootLibraryText(logging.Filter):
-    """Withholds the text of any line the SDK writes on the root logger: on 1.x those hold a rejected request."""
+    """Withholds the text of a record made by a file of the SDK. On 1.x those hold a rejected request."""
 
     def filter(self, record):
         if os.path.abspath(record.pathname).startswith(_SDK_DIR):
@@ -72,6 +72,26 @@ class _RootLibraryText(logging.Filter):
 
 
 _ROOT_LIBRARY_TEXT = _RootLibraryText()
+_factory_set = False
+
+
+def _withhold_sdk_text_everywhere():
+    """mcp 1.x: every record made by a file of the SDK, on any logger, is logged with its text withheld.
+
+    Its loggers write caller text at WARNING and ERROR: a request it could not read, a tool name it does not know.
+    """
+    global _factory_set
+    if _factory_set:
+        return
+    make = logging.getLogRecordFactory()
+
+    def factory(*args, **kwargs):
+        record = make(*args, **kwargs)
+        _ROOT_LIBRARY_TEXT.filter(record)
+        return record
+
+    logging.setLogRecordFactory(factory)
+    _factory_set = True
 
 
 def make_server(name, instructions, version, skills_dir):
@@ -82,8 +102,6 @@ def make_server(name, instructions, version, skills_dir):
     skills, why = skills_extension()
     if skills is None:
         sys.stderr.write("watchwire-mcp: skills are not served: %s\n" % why)
-    if _ROOT_LIBRARY_TEXT not in logging.getLogger().filters:
-        logging.getLogger().addFilter(_ROOT_LIBRARY_TEXT)
     if SDK_MAJOR == 2:
         sdk_log = logging.getLogger("mcp.server.mcpserver.server")
         sdk_log.setLevel(logging.WARNING)
@@ -91,6 +109,7 @@ def make_server(name, instructions, version, skills_dir):
             sdk_log.addFilter(_CRASH_TEXT_DROPPER)
         extensions = [skills(skills_dir)] if skills is not None else []
         return _Server(name, instructions=instructions, version=version, subscriptions=False, extensions=extensions)
+    _withhold_sdk_text_everywhere()
     mcp = _Server(name, instructions=instructions, stateless_http=True)
     mcp._mcp_server.version = version
     return mcp

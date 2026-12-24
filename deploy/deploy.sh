@@ -44,7 +44,7 @@
 #      ~/.config/systemd/user/watchwire-mcp-http.service, daemon-reloads and STARTS it. It does
 #      not enable it: enabling at boot is the operator's own step. The same step renders
 #      deploy/watchwire-logrotate.service and .timer (same tokens) into ~/.config/systemd/user/,
-#      daemon-reloads, then runs `systemctl --user enable --now watchwire-logrotate.timer`, which
+#      daemon-reloads and, after the server passed its probes, runs `systemctl --user enable --now watchwire-logrotate.timer`, which
 #      rotates the log hourly (deploy/rotate_log.py) and survives reboots.
 #   5. Probes: an MCP initialize to http://127.0.0.1:<port>/mcp naming watchwire-mcp at the
 #      version in pyproject.toml at that commit (retried while the server comes up); then
@@ -265,9 +265,6 @@ render_unit watchwire-logrotate.timer watchwire-logrotate.timer
 step "remote: systemctl --user daemon-reload"
 remote 'systemctl --user daemon-reload'
 
-step "remote: enable and start the hourly log rotation timer"
-remote 'systemctl --user enable --now watchwire-logrotate.timer'
-
 step "remote: systemctl --user start $UNIT (not enable)"
 # From here on, a failed probe must never leave the new unit running unannounced:
 # stop it. Clients register it and guests depend on it, so a failed probe is loud.
@@ -348,6 +345,11 @@ tail -n 200 "$HOME/$state/watchwire-mcp.log" | grep -q "watchwire-mcp starting p
 echo "    database present; log shows watchwire-mcp starting port=$port"' "$PORT" "$REMOTE_STATE"
 
 trap - EXIT
+
+# The log job never stands between a deploy and a running server: it is enabled only after the server
+# passed every probe, and a failure here is reported by the probe below with the server left running.
+step "remote: enable and start the hourly log rotation timer"
+remote 'systemctl --user enable --now watchwire-logrotate.timer' || echo "    could not enable watchwire-logrotate.timer"
 
 step "probe: watchwire-logrotate.timer is active, so the log rotates"
 remote 'state=$(systemctl --user is-active watchwire-logrotate.timer || true)

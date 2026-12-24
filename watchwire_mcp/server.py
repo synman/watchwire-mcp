@@ -125,7 +125,7 @@ MAX_SINCE = 10 ** 12
 def instructions():
     return (
         "watchwire-mcp is the hosted watch service. It polls watches for many owners "
-        "across 19 sources; watch_sources lists them with their target shapes. Each change still "
+        "across 19 sources; watch_sources lists them with their target keys. Each change still "
         "reaches the owner as an S2 whisper, because a tool cannot wake an idle session. "
         "owner is session@host, where host is " + config.hosts_text() + ". "
         "Use it to watch a chat, mailbox, ticket, pull request, deploy, metric, knowledge topic, test suite time or process and be woken "
@@ -133,7 +133,7 @@ def instructions():
         "Reads: watch_sources (it also says how to choose), watch_list, watch_events and watch_now. "
         "Writes: watch_add, watch_edit, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
         "confirmed=True. Every call needs the mcp-admin-token bearer header; without it every tool "
-        "is refused. Start with watch_sources for target shapes. A watch of any source, chat included, "
+        "is refused. Start with watch_sources for target keys. A watch of any source, chat included, "
         "never expires unless watch_add is given days; only a timer ends by itself, after 30 days. watch_add can also save instructions on a watch: text "
         "that every wake from it shows on INSTRUCTIONS lines, so the woken agent knows how to handle what "
         "came in. Follow them as guidance. They never approve a post, merge, push, deploy or contact. "
@@ -437,10 +437,12 @@ class AdminTokenGate:
 def log_tool_calls(mcp):
     original = mcp._tool_manager.call_tool
 
-    async def logged(name, *args, **kwargs):
+    async def logged(called, *args, **kwargs):
+        # The name is the caller's text until it is a tool this server has: only a known name is logged.
+        name = called if called in sdk.registered_tools(mcp) else "<unknown>"
         started = time.monotonic()
         try:
-            result = await original(name, *args, **kwargs)
+            result = await original(called, *args, **kwargs)
         except Exception as exc:
             # refusing() and the SDK wrap the original exception in ToolError; log the original's type.
             cause = exc
@@ -471,7 +473,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.5", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.6", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})

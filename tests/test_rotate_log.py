@@ -324,11 +324,15 @@ def test_a_log_another_run_holds_is_left_alone(rot, logdir, monkeypatch, capsys)
     monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
     log = logdir / "w.log"
     log.write_bytes(b"held\n")
-    with open(log, "rb") as other:
+    write_gz(logdir / "w.log.9.gz", b"old", mtime=1)
+    other = os.open(logdir, os.O_RDONLY)
+    try:
         fcntl.flock(other, fcntl.LOCK_EX)
         assert rot.main([str(log)]) == 0
+    finally:
+        os.close(other)
     assert log.read_bytes() == b"held\n"
-    assert sorted(os.listdir(logdir)) == ["w.log"]
+    assert sorted(os.listdir(logdir)) == ["w.log", "w.log.9.gz"], "a run that is locked out deletes nothing either"
     assert capsys.readouterr().err.strip() == "skipped w.log reason=another run holds it"
 
 
@@ -357,4 +361,85 @@ def test_a_log_rotated_by_another_run_since_its_size_was_read_is_not_rotated_aga
     assert rot.main([str(log)]) == 0
     assert log.read_bytes() == b"small\n"
     assert sorted(os.listdir(logdir)) == ["w.log"]
+
+
+def test_a_failed_rotation_still_deletes_old_rotated_files(rot, logdir, monkeypatch):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    log = logdir / "w.log"
+    log.write_bytes(b"precious bytes\n")
+    write_gz(logdir / "w.log.1.gz", b"old", mtime=1)
+
+    def full_disk(self, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(gzip.GzipFile, "write", full_disk)
+    assert rot.main([str(log)]) == 1
+    assert sorted(os.listdir(logdir)) == ["w.log"], "the old file is deleted before the copy is tried"
+    assert log.read_bytes() == b"precious bytes\n"
+
+
+def test_a_missing_log_still_has_its_old_rotated_files_deleted(rot, logdir):
+    write_gz(logdir / "w.log.1.gz", b"old", mtime=1)
+    write_gz(logdir / "w.log.2.gz", b"young")
+    assert rot.main([str(logdir / "w.log")]) == 0
+    assert sorted(os.listdir(logdir)) == ["w.log.2.gz"]
+
+
+def test_a_log_in_a_directory_that_does_not_exist_is_nothing_done(rot, logdir):
+    assert rot.main([str(logdir / "gone" / "w.log")]) == 0
+
+
+def test_the_copy_a_stopped_run_left_is_removed_and_nothing_else(rot, logdir, capsys):
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    (logdir / "w.log.zcev5d0o.tmp").write_bytes(b"half a copy")
+    for keep in ("w.log.tmp", "w.log.toolongname.tmp", "w.log.zcev5d0o.tmp.keep", "other.log.zcev5d0o.tmp"):
+        (logdir / keep).write_bytes(b"not ours")
+    assert rot.main([str(log)]) == 0
+    assert sorted(os.listdir(logdir)) == sorted(
+        ["w.log", "w.log.tmp", "w.log.toolongname.tmp", "w.log.zcev5d0o.tmp.keep", "other.log.zcev5d0o.tmp"])
+    assert capsys.readouterr().err.strip() == "removed w.log.zcev5d0o.tmp reason=left by a stopped run"
+
+
+def test_a_temp_name_made_by_the_script_matches_what_it_cleans(rot, logdir, monkeypatch):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    seen = []
+    real = rot.shift_rotated
+    monkeypatch.setattr(rot, "shift_rotated", lambda path: (seen.extend(rot.stale_temps(path)), real(path)))
+    assert rot.main([str(log)]) == 0
+    assert len(seen) == 1, "the copy in progress has the name the cleanup looks for"
+
+
+def test_a_very_long_number_takes_the_default_with_a_warning(rot, monkeypatch, capsys):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "9" * 5000)
+    assert rot.setting("WATCHWIRE_LOG_MAX_BYTES", rot.DEFAULT_MAX_BYTES) == rot.DEFAULT_MAX_BYTES
+    assert capsys.readouterr().err.startswith("WARNING WATCHWIRE_LOG_MAX_BYTES=")
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "9" * 18)
+    assert rot.setting("WATCHWIRE_LOG_MAX_BYTES", rot.DEFAULT_MAX_BYTES) == int("9" * 18)
+
+
+def test_a_refused_path_does_not_stop_the_other_paths(rot, logdir, monkeypatch):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    out = logdir / "out.log"
+    out.write_bytes(b"rotate me\n")
+    target = logdir / "target.txt"
+    target.write_bytes(b"not a log\n")
+    (logdir / "err.log").symlink_to(target)
+    assert rot.main([str(logdir / "err.log"), str(out)]) == 2
+    assert out.stat().st_size == 0 and (logdir / "out.log.1.gz").exists()
+    assert target.read_bytes() == b"not a log\n"
+
+
+def test_the_copy_is_on_disk_before_the_log_is_truncated(rot, logdir, monkeypatch):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    order = []
+    real_fsync, real_sync_directory = os.fsync, rot.sync_directory
+    monkeypatch.setattr(rot.os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(rot, "sync_directory", lambda d: (order.append("directory:%d" % log.stat().st_size), real_sync_directory(d)))
+    assert rot.main([str(log)]) == 0
+    assert order[0] == "fsync" and order[1] == "directory:2", order
 

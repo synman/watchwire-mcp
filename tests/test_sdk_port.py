@@ -221,6 +221,27 @@ def test_a_rejected_request_never_puts_its_body_in_the_log(live, debug_logging):
             "the 1.x SDK's own root-logger line must have been reached and withheld"
 
 
+def test_a_stray_reply_and_an_unknown_tool_name_never_reach_the_log(live, debug_logging):
+    import urllib.error
+    import urllib.request
+    body = {"jsonrpc": "2.0", "id": "MARKF", "result": {"x": "MARKF"}}
+    request = urllib.request.Request(live, data=json.dumps(body).encode(), method="POST", headers={
+        "Authorization": "Bearer " + TOKEN, "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-03-26"})
+    try:
+        urllib.request.urlopen(request, timeout=10).read()
+    except urllib.error.HTTPError as answer:
+        answer.read()
+    call_over_http(live, "MARKH", {})
+    formatter = logging.Formatter()
+    lines = [formatter.format(record) for record in debug_logging.records]
+    assert not any("MARKF" in line or "MARKH" in line for line in lines)
+    assert any("tool <unknown> failed error=" in line for line in lines), "the unknown call is still logged, without its name"
+    if sdk.SDK_MAJOR == 1:
+        assert any(record.name.startswith("mcp.") and "mcp library line withheld" in record.getMessage()
+                   for record in debug_logging.records), "an SDK child logger's line must have been reached and withheld"
+
+
 def test_instructions_name_the_skill_only_where_it_is_served(monkeypatch):
     monkeypatch.setattr(sdk, "skills_served", lambda: True)
     assert "see the watching skill" in server.instructions()
@@ -331,7 +352,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.3.5"
+    assert sdk_names.server_version(mcp) == "0.3.6"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]

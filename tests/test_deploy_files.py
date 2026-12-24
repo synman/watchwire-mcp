@@ -231,10 +231,12 @@ def test_deploy_renders_enables_and_probes_the_rotate_timer():
     assert 'render_unit watchwire-logrotate.service watchwire-logrotate.service' in text
     assert 'render_unit watchwire-logrotate.timer watchwire-logrotate.timer' in text
     rows = text.splitlines()  # whole command rows: the header comment names both commands too
-    assert "remote 'systemctl --user enable --now watchwire-logrotate.timer'" in rows
+    enable = "remote 'systemctl --user enable --now watchwire-logrotate.timer' || echo \"    could not enable watchwire-logrotate.timer\""
+    assert enable in rows
+    # A log job never blocks the server: the timer is enabled only after the server started and was probed.
+    assert rows.index("remote 'systemctl --user start \"$1\"' \"$UNIT\"") < rows.index("trap - EXIT") < rows.index(enable)
     assert "remote 'state=$(systemctl --user is-active watchwire-logrotate.timer || true)" in rows
     assert '[ "$state" = active ] || { echo "watchwire-logrotate.timer is not active: the log would never rotate"; exit 1; }\'' in rows
-    assert text.index("daemon-reload") < text.index("enable --now watchwire-logrotate.timer")
 
 
 @pytest.mark.parametrize("name", ["deploy/watchwire-logrotate.service", "deploy/watchwire-logrotate.timer"])
