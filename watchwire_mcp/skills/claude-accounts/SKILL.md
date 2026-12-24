@@ -43,6 +43,7 @@ Pick only the wakes you will act on. A node that leaves its main account at the 
 The script is `pusher/probes/account_probes.py`. It needs Python 3.10 or newer and the `cswap` command. Each run makes one "cswap list --json" read and prints one reason line. That line names accounts by number only.
 
 - on-account N: healthy while account N is the active one.
+- `ready` N: healthy while account N has fresh usage and is ready, whichever account is active.
 - return-on-time N MINUTES STATE_PATH: unhealthy once account N has read ready for over MINUTES and is still not active. It keeps one small stamp file at STATE_PATH.
 - `capacity`: healthy while at least one account with fresh usage is ready.
 - `healthy` DAYS: unhealthy when an account's usage status is not ok, or a login ends within DAYS.
@@ -57,6 +58,15 @@ The probes read the lines and the model setting from the engine's own settings. 
 - "--max-age" sets how old a usage reading may be, in seconds. The default is 1800.
 
 Exit 0 is healthy. Exit 1 is unhealthy. Exit 2 is a failed read or a bad argument.
+
+## One view of every node
+
+- On each node, add an on-account probe and a `ready` probe for every account number.
+- Give each node one watch that holds those checks. Name the checks alike on every node, such as acct-1-active and acct-1-ready.
+- `watch_now` on a node's watch is the view: its up list and its down list. An active check that is up is the account in use. A ready check that is up has room.
+- `watch_list` for the owner finds each node's watch. One instance shows only the nodes it serves.
+- The view holds no number. Percentages stay on the node: read them there.
+- These checks wake on every flip, so own the view only if those wakes are worth a turn. Say in `instructions` that a flip needs no action.
 
 ## Set it up
 

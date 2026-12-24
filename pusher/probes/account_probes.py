@@ -5,6 +5,7 @@ Usage: python3 pusher/probes/account_probes.py SUBCOMMAND [ARGS] [--cswap PATH] 
        [--models TEXT] [--max-age SECONDS]
 
   on-account N                          healthy when account N is the active account
+  ready N                               healthy when account N has fresh usage under every line that counts
   return-on-time N MINUTES STATE_PATH   healthy unless account N stayed ready and unactivated over MINUTES
   capacity                              healthy when at least one fresh account is ready
   healthy DAYS                          unhealthy when a usage status is not ok or a login expires within DAYS
@@ -30,7 +31,7 @@ TIMEOUT = 20
 DEFAULT_MAX_AGE = 1800
 HEALTHY, UNHEALTHY, FAILED = 0, 1, 2
 UTC = datetime.timezone.utc
-ARG_COUNTS = {"on-account": (1, 1), "return-on-time": (3, 3), "capacity": (0, 0),
+ARG_COUNTS = {"on-account": (1, 1), "ready": (1, 1), "return-on-time": (3, 3), "capacity": (0, 0),
               "healthy": (1, 1), "will-last": (0, 1)}
 OPTIONS = {"--cswap": "cswap", "--line": "line", "--weekly-line": "weekly_line", "--models": "models",
            "--max-age": "max_age"}
@@ -215,6 +216,16 @@ def on_account(data, number):
     return UNHEALTHY, f"account {number} is not active"
 
 
+def ready(data, run, cswap, given, max_age, number):
+    account = _find(data["accounts"], number)
+    if not _fresh(account, max_age):
+        raise ReadFailed(f"read failed: account {number} usage is not fresh")
+    line, weekly, models = _lines(run, cswap, given)
+    if _ready(account, line, weekly, models):
+        return HEALTHY, f"account {number} is ready"
+    return UNHEALTHY, f"account {number} is not ready"
+
+
 def return_on_time(data, run, cswap, given, max_age, number, minutes, path, clock):
     account = _find(data["accounts"], number)
     if not _fresh(account, max_age):
@@ -312,12 +323,14 @@ def _execute(args, run, clock):
         given["weekly_line"] = _number(opts["weekly_line"], "--weekly-line", 1, 100)
     if "models" in opts:
         given["models"] = opts["models"]
-    number = _count(params[0], "N") if command in ("on-account", "return-on-time") else None
+    number = _count(params[0], "N") if command in ("on-account", "ready", "return-on-time") else None
     minutes = _number(params[1], "MINUTES", 0) if command == "return-on-time" else None
     days = _number(params[0], "DAYS", 0) if command == "healthy" else None
     cswap = opts.get("cswap") or shutil.which("cswap") or os.path.expanduser("~/.local/bin/cswap")
     if command == "on-account":
         return on_account(_list(run, cswap), number)
+    if command == "ready":
+        return ready(_list(run, cswap), run, cswap, given, max_age, number)
     if command == "return-on-time":
         return return_on_time(_list(run, cswap), run, cswap, given, max_age, number, minutes, params[2], clock)
     if command == "capacity":

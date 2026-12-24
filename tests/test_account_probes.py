@@ -124,6 +124,29 @@ def test_on_account(capsys, number, code):
     assert got == code
 
 
+@pytest.mark.parametrize("account,kwargs,code,reason", [
+    pytest.param(acct(2), {}, 0, "account 2 is ready", id="idle-and-under-every-line"),
+    pytest.param(acct(2, usage={"fiveHour": {"pct": 90.0}}), {}, 1, "account 2 is not ready", id="at-the-line"),
+    pytest.param(acct(2, usage={"fiveHour": {"pct": 89.9}}), {}, 0, "account 2 is ready", id="just-under-the-line"),
+    pytest.param(acct(2, usage=seven(95.0)), {"weekly": "95"}, 1, "account 2 is not ready", id="weekly-at-its-line"),
+    pytest.param(acct(2, usage=scoped_usage(95.0)), {"model": "all"}, 1, "account 2 is not ready",
+                 id="counted-model-window-full"),
+    pytest.param(acct(2, usage=scoped_usage(95.0)), {}, 0, "account 2 is ready", id="uncounted-model-window-full"),
+    pytest.param(acct(2, status="error"), {}, 1, "account 2 is not ready", id="status-not-ok"),
+    pytest.param(acct(2, usage={}), {}, 0, "account 2 is ready", id="every-window-reset"),
+    pytest.param(acct(2, age=9999), {}, 2, "read failed: account 2 usage is not fresh", id="stale"),
+    pytest.param(acct(3), {}, 2, "account 2 is not listed", id="not-listed"),
+])
+def test_ready_reads_one_account_whichever_is_active(capsys, account, kwargs, code, reason):
+    got, out = probe(capsys, cswap(acct(1), account, active=1, **kwargs), "ready", "2")
+    assert (got, out.strip()) == (code, reason)
+
+
+def test_ready_does_not_ask_which_account_is_active(capsys):
+    got, out = probe(capsys, cswap(acct(1, usage=SPENT), acct(2), active=2), "ready", "1")
+    assert (got, out.strip()) == (1, "account 1 is not ready")
+
+
 @pytest.mark.parametrize("accounts,kwargs,code", [
     ((acct(1, usage=SPENT), acct(2)), {}, 0),
     ((acct(1, usage=SPENT), acct(2, usage=SPENT)), {}, 1),
@@ -219,6 +242,7 @@ def test_read_failures_exit_two(capsys, reply):
 
 @pytest.mark.parametrize("argv", [
     ["on-account", "1"],
+    ["ready", "2"],
     ["return-on-time", "2", "10", "PATH"],
     ["capacity"],
     ["healthy", "7"],
@@ -236,6 +260,7 @@ def test_reason_is_one_line_without_email_or_organisation(argv, tmp_path, capsys
 @pytest.mark.parametrize("argv", [
     [], ["bogus"], ["on-account"], ["on-account", "x"], ["on-account", "2.5"], ["on-account", "0"],
     ["return-on-time", "1", "x", "p"], ["return-on-time", "0", "10", "p"], ["return-on-time", "1", "10"],
+    ["ready"], ["ready", "0"], ["ready", "x"], ["ready", "1", "2"],
     ["healthy", "-1"], ["capacity", "--line", "0"], ["capacity", "--line", "abc"], ["capacity", "--line"],
     ["capacity", "--max-age", "-1"], ["capacity", "--models"], ["will-last", "a", "b"], ["capacity", "--nope"],
 ])
