@@ -14,7 +14,6 @@ network call.
 import argparse
 import concurrent.futures
 import glob
-import importlib.metadata
 import json
 import logging
 import os
@@ -452,7 +451,7 @@ def main(argv=None):
     take_secrets()
     # Its own switch: WATCHWIRE_PUSH_LOG_LEVEL and WATCHWIRE_PUSH_LOG_SWITCH, default watchwire-push.
     Switch("WATCHWIRE_PUSH", package="watch_push").start()
-    log.info("start version=%s sdk=%s", VERSION, importlib.metadata.version("mcp"))
+    log.info("start version=%s", VERSION)
     if args.dry_run and args.checks is None:
         return usage_error("--dry-run needs --checks FILE")
     if args.checks is not None and not args.dry_run:

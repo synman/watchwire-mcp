@@ -247,9 +247,9 @@ In the first two, the second `%s` is the predicate as given (`appears`, `above 8
 
 Each finished run writes one line to the service log, under the logger `watchwire_mcp.adapters.azure` (`adapters/azure.py` `_refresh`; proof: `tests/test_adapter_azure.py::test_a_good_run_logs_one_info_line_without_the_answer` and the two tests after it). The line holds the check name, the outcome and the time taken. It never holds an `az` answer or an `az` error text; the error text is in the `failing` wake and in `watch_events`.
 
-- INFO `azure check <name> ok commands=<n> holds=<True, False or None> ms=<n>`
-- WARNING `azure check <name> failed error=<exception class> fails=<runs failed in a row> ms=<n>`
-- WARNING `azure check <name> throttled ms=<n>`
+- INFO `azure check ok check=<name> commands=<n> holds=<True, False or None> ms=<n>`
+- WARNING `azure check failed check=<name> error=<exception class> fails=<runs failed in a row> ms=<n>`
+- WARNING `azure check throttled check=<name> ms=<n>`
 
 **An `az` error is never a change.** A failed run (non-zero exit, a timeout, output that is not JSON, a value that is not a number for `above` and `below`, or an `expr` that cannot be worked out) keeps the last good answer. After 3 failed runs in a row the watch wakes once with the `failing` line and the first line of the error, so an expired `az` login is seen. A fourth and later failure wake nobody. The next good run wakes once with `reading again`, and also with a `now`, `no longer` or `changed` line if the answer moved against the last good one. Two failures then a good run wake nobody for the failures (proof: `test_two_failures_then_a_good_run_wake_nobody`).
 
@@ -266,6 +266,12 @@ Read-only is enforced by the target server's own annotations. At `watch_add`, an
 `select` picks values out of the answer: dot-separated keys, each followed by any number of `[*]` (every item of a list) or `[n]` (one item). `rows[*].status_set[*]` gives every status in every row. A key or index that is absent gives nothing. A tool that returns a bare list is read as that list, whatever its length, so its path starts with the brackets: `[*].name` (proof: `tests/test_mcpcall_list_answer.py`). `starts_with` then keeps only values whose text starts with one of its strings, such as `["2"]` for 2xx. With neither, the predicate sees the whole answer.
 
 The predicates are the `azure` ones. `appears` holds when the picked answer is non-empty, `disappears` when it is empty, `changes` wakes when it differs from the last good one, `above` and `below` take a number or a list holding one, and `expr` has one name, `a`, for the picked answer.
+
+Each finished run writes one line to the service log, under the logger `watchwire_mcp.adapters.mcp` (proof: `tests/test_adapter_mcp.py::test_runs_log_the_outcome_without_the_answer_or_the_error_text` and the two tests after it). The line holds the server name, the tool name, the outcome and the time taken. A tool name that is not 1 to 64 characters of letters, digits, `.`, `_`, `:` or `-` is logged as `<invalid>`. It never holds the answer or the error text.
+
+- INFO `mcp call ok server=<name> tool=<name> holds=<True, False or None> ms=<n>`
+- WARNING `mcp call failed server=<name> tool=<name> error=<exception class> fails=<runs failed in a row> ms=<n>`
+- WARNING `mcp call throttled server=<name> tool=<name> ms=<n>`
 
 A complete call, as a preview, waking when an outbound path gets any 2xx again:
 

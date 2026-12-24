@@ -206,14 +206,14 @@ class Switch:
                 else:
                     names.append(part)
             if level not in ALLOWED or len(names) > 1 or not all(map(self._may_move, names)):
-                log.warning("log switch line refused line=%d allowed=%s", number, ",".join(ALLOWED))
+                log.warning("log switch line refused line=%s allowed=%s", number, ",".join(ALLOWED))
                 refused = True
                 continue
             name = names[0] if names and names[0] != "package" else self.package
             if until is None and self._raises(level, name):
                 until = written + self.default_minutes * 60
             if until is not None and now >= until:
-                log.warning("log switch stale line ignored line=%d ended=%s path=%s", number, _iso(until), self.path)
+                log.warning("log switch stale line ignored line=%s ended=%s path=%s", number, _iso(until), self.path)
                 continue
             wanted[name] = level
             if until is not None:
@@ -275,7 +275,7 @@ def _epoch(text: str) -> float | None:
     try:
         when = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
-        log.debug("until= is not an ISO time length=%d", len(text))
+        log.debug("until= is not an ISO time length=%s", len(text))
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)

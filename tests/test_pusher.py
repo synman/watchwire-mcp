@@ -1,3 +1,4 @@
+import ast
 import json
 import logging
 import os
@@ -5,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 import pytest
 
@@ -973,3 +975,42 @@ def test_a_config_error_reaches_the_real_stderr_of_the_program(tmp_path):
     assert run.returncode == 2, run.stderr
     assert "INFO watch_push pid=" in run.stderr and " start version=" in run.stderr, run.stderr
     assert "ERROR watch_push pid=" in run.stderr and "config error: --dry-run needs --checks FILE" in run.stderr, run.stderr
+
+
+PUSHER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pusher", "watch_push.py")
+
+
+def test_the_pusher_starts_with_no_mcp_package_installed(tmp_path):
+    """No sdk field and no metadata read: a host with no mcp package still starts, runs the check and exits 0."""
+    probe = subprocess.run([sys.executable, "-I", "-S", "-c",
+                            "import importlib.metadata as m\n"
+                            "try:\n    m.version('mcp')\nexcept m.PackageNotFoundError:\n    raise SystemExit(0)\n"
+                            "raise SystemExit(1)"],
+                           capture_output=True, text=True, timeout=60)
+    assert probe.returncode == 0, "mcp must be absent in the isolated child: " + probe.stderr
+    absent = "absent-" + uuid.uuid4().hex  # no process can carry this text: it is made here, at run time
+    checks_path = write_json(tmp_path, "checks.json", [{"name": "proc", "kind": "process", "match": absent}])
+    config_path = write_config(tmp_path)
+    run = subprocess.run([sys.executable, "-I", "-S", PUSHER, "--config", config_path, "--dry-run",
+                          "--checks", checks_path], capture_output=True, text=True, timeout=60,
+                         env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"})
+    assert run.returncode == 0, run.stderr
+    start = [line for line in run.stderr.splitlines() if " start version=" in line]
+    assert len(start) == 1, run.stderr
+    assert start[0].endswith("start version=%s" % watch_push.VERSION), start[0]
+    assert "sdk=" not in start[0], start[0]
+    assert run.stdout.strip() == "proc false", run.stdout
+
+
+def test_the_pusher_imports_only_the_standard_library_and_this_repo():
+    """Every import in the pusher is stdlib or the repo's own watchwire_mcp package: no outside package."""
+    with open(PUSHER, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    roots = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            roots.add(node.module.split(".")[0])
+    outside = sorted(roots - set(sys.stdlib_module_names) - {"watchwire_mcp"})
+    assert outside == [], outside

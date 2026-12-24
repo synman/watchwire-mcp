@@ -271,11 +271,14 @@ def _field(target, key):
     return target[key] if key in target else None
 
 
+def _check_name_ok(check):
+    return isinstance(check, str) and 1 <= len(check) <= 64 and all(ch.isalnum() or ch in "._:-" for ch in check)
+
+
 def validate(target):
     """Raise ValueError unless target is a runnable, read-only check."""
     check = _field(target, "check")
-    if not isinstance(check, str) or not check or len(check) > 64 or not all(
-            ch.isalnum() or ch in "._:-" for ch in check):
+    if not _check_name_ok(check):
         raise ValueError("azure check must be 1 to 64 characters of letters, digits, . _ : -")
     commands = _field(target, "az")
     if not isinstance(commands, list) or not 1 <= len(commands) <= MAX_COMMANDS:
@@ -397,6 +400,8 @@ def _refresh(key, call, target):
         error = "%s" % (str(exc)[:200] or type(exc).__name__)
         kind = type(exc).__name__
     ms = int((time.monotonic() - started) * 1000)
+    check = _field(target, "check")
+    name = check if _check_name_ok(check) else "<invalid>"
     with _LOCK:
         state = _STATE[key]
         if update is None:
@@ -407,11 +412,11 @@ def _refresh(key, call, target):
         state["running"] = False
         fails = state.get("fails", 0)
     if update is None:
-        log.warning("azure check failed error=%s fails=%d ms=%d", kind, fails, ms)
+        log.warning("azure check failed check=%s error=%s fails=%d ms=%d", name, kind, fails, ms)
     elif "throttled" in update:
-        log.warning("azure check throttled ms=%d", ms)
+        log.warning("azure check throttled check=%s ms=%d", name, ms)
     else:
-        log.info("azure check ok commands=%d holds=%s ms=%d", len(target["az"]), result["holds"], ms)
+        log.info("azure check ok check=%s commands=%d holds=%s ms=%d", name, len(target["az"]), result["holds"], ms)
 
 
 def _pred_text(predicate):

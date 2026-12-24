@@ -8,7 +8,7 @@ import urllib.parse
 
 from watchwire_mcp import log_switch
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 RELAY_SESSION = "watchwire-relay"
 _MCP_URLS_REFUSAL = ("WATCHWIRE_MCP_URLS must be name=url pairs, each name once, each url https or http to a "
                      "loopback host, with no credential, query or fragment")

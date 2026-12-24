@@ -14,7 +14,8 @@ A wrapper installed by a call covers entries only while the install is unconditi
 (`covered_by_install`). A helper that writes a line for its caller counts when `line_writers` names it.
 
 No log grows for ever: `unbounded_sinks` names each place a file is appended to with no cap, and
-`bound_settings` the size cap, kept count and age settings the code names.
+`bound_settings` the size cap, kept count and age settings the code names. `log_files` names every
+place a file is opened to hold log lines, capped or not.
 
 The reader judges what the source spells out. It does not run it, so a call through a name it
 cannot resolve is not seen, and it does not follow a call into another file.
@@ -1526,18 +1527,37 @@ def _appends(mode: ast.expr | None) -> bool:
     return isinstance(text, str) and bool(_MODE.fullmatch(text)) and "a" in text
 
 
+def _is_append_open(node: ast.AST, aliases: dict) -> bool:
+    """Whether a sink is a file opened to append, and not a handler or a logging setup."""
+    if not isinstance(node, ast.Call):
+        return False
+    name = _dotted(node.func, aliases)
+    method = isinstance(node.func, ast.Attribute) and node.func.attr == "open"
+    return method or name in _OPENS or name == "os.open"
+
+
+def _is_allowed(allowed: frozenset[str], name: str, target: ast.expr | None) -> bool:
+    """Whether `allowed` holds this sink as `"path target"`, the target as the source writes it."""
+    return f"{name} {None if target is None else ast.unparse(target)}" in allowed
+
+
 def _unbounded_call(
     call: ast.Call, aliases: dict, plain: set, supers: dict, inherits: dict, through: ast.Call | None = None
-) -> tuple[bool, ast.expr | None]:
+) -> tuple[bool | None, ast.expr | None]:
     """(whether this call leaves a file with no bound, the file it writes as the source spells it).
+
+    None, and not False, when the call opens no log file. False is a log file with a bound.
 
     `through` is the `os.open` that made the descriptor an `os.fdopen` was handed.
     """
     name = _dotted(call.func, aliases)
     method = isinstance(call.func, ast.Attribute)
+    explicit, skip = supers.get(id(call), (None, 0))  # a base's `__init__`: `skip` drops its `self`
+    if skip:
+        call = ast.Call(func=call.func, args=call.args[skip:], keywords=call.keywords)
     if name in _PLAIN_HANDLERS or name.split(".")[-1] in plain:
         return True, _argument(call, "filename", 0)
-    kind = supers.get(id(call)) or inherits.get(name.split(".")[-1], name)
+    kind = explicit or inherits.get(name.split(".")[-1], name)
     if kind == _SIZE_HANDLER:
         caps = (_argument(call, "maxBytes", 2), _argument(call, "backupCount", 3))
         return any(map(_no_cap, caps)), _argument(call, "filename", 0)
@@ -1545,18 +1565,20 @@ def _unbounded_call(
         return _no_cap(_argument(call, "backupCount", 3)), _argument(call, "filename", 0)
     if name == "logging.basicConfig":
         target = _argument(call, "filename", 99)
-        return target is not None, target
+        return True if target is not None else None, target
+    if name == "logging.config.fileConfig":
+        return True, None  # the handlers are in a file this reader does not read
     if name == "os.open":
-        return _opens_to_append(call, aliases), _argument(call, "path", 0)
+        return _opens_to_append(call, aliases) or None, _argument(call, "path", 0)
     if name == "os.fdopen" and through is not None:
         if _opens_to_append(through, aliases):
-            return False, None  # the pair is one sink, counted at the os.open
-        return _appends(_argument(call, "mode", 1)), _argument(through, "path", 0)
+            return None, None  # the pair is one sink, counted at the os.open
+        return _appends(_argument(call, "mode", 1)) or None, _argument(through, "path", 0)
     if name in _OPENS:
-        return _appends(_argument(call, "mode", 1)), _argument(call, "file", 0)
+        return _appends(_argument(call, "mode", 1)) or None, _argument(call, "file", 0)
     if method and call.func.attr == "open":
-        return _appends(_argument(call, "mode", 0)), call.func.value
-    return False, None
+        return _appends(_argument(call, "mode", 0)) or None, call.func.value
+    return None, None
 
 
 def _opens_to_append(call: ast.Call, aliases: dict) -> bool:
@@ -1564,15 +1586,17 @@ def _opens_to_append(call: ast.Call, aliases: dict) -> bool:
     return flags is not None and any(_dotted(n, aliases) == "os.O_APPEND" for n in ast.walk(flags))
 
 
-def _unbounded_entry(node: ast.Dict, aliases: dict, plain: set, inherits: dict) -> tuple[bool, ast.expr | None]:
-    """A handler written as a `dictConfig` entry, by its `class` or its `()` factory."""
+def _unbounded_entry(
+    node: ast.Dict, aliases: dict, plain: set, inherits: dict
+) -> tuple[bool | None, ast.expr | None]:
+    """A handler written as a `dictConfig` entry, by its `class` or its `()` factory. As `_unbounded_call`."""
     entry = {k.value: v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant)}
     named = entry.get("class") or entry.get("()")
     if named is None:
-        return False, None
+        return None, None
     kind = named.value if isinstance(named, ast.Constant) else _dotted(named, aliases)
     if not isinstance(kind, str):
-        return False, None
+        return None, None
     last = kind.split(".")[-1]
     if kind in _PLAIN_HANDLERS or last in plain:
         return True, entry.get("filename")
@@ -1581,57 +1605,99 @@ def _unbounded_entry(node: ast.Dict, aliases: dict, plain: set, inherits: dict) 
         return _no_cap(entry.get("maxBytes")) or _no_cap(entry.get("backupCount")), entry.get("filename")
     if kind == _TIME_HANDLER:
         return _no_cap(entry.get("backupCount")), entry.get("filename")
-    return False, None
+    return None, None
 
 
-def _sink_classes(trees: dict[str, ast.Module]) -> tuple[set[str], dict[str, dict[int, str]], dict[str, str]]:
+def _module_level(body: list[ast.stmt]):
+    """The statements a module runs as its own, also under an `if` or a `try` there."""
+    for node in body:
+        yield node
+        if isinstance(node, (ast.If, ast.Try)):
+            nested = [*node.body, *node.orelse, *getattr(node, "finalbody", [])]
+            nested += [s for handler in getattr(node, "handlers", []) for s in handler.body]
+            yield from _module_level(nested)
+
+
+def _class_aliases(tree: ast.Module, aliases: dict):
+    """(new name, what it stands for) for each `H = logging.FileHandler` of a module."""
+    for node in _module_level(tree.body):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.Name, ast.Attribute)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name) and (named := _dotted(node.value, aliases)):
+                    yield target.id, named
+
+
+def _sink_classes(trees: dict[str, ast.Module]) -> tuple[set[str], dict[str, dict[int, tuple]], dict[str, str]]:
     """What the project's own handler classes are, however deep the chain of its classes goes.
 
-    Returns (names of the classes on a handler with no cap; for each file, the `super().__init__`
-    calls that reach a rotating handler of the library; the classes on a rotating handler that have
-    no `__init__` anywhere in their chain, so each constructor call hands the library its caps).
+    A module-level alias of a handler class counts as a subclass of it with no `__init__`.
+
+    Returns (names of the classes on a handler with no cap; for each file, the calls of a base's
+    `__init__` that reach a rotating handler, as `(kind, leading arguments to drop)`; the classes on
+    a rotating handler that have no `__init__` anywhere in their chain, so each constructor call
+    hands the library its caps). A base's `__init__` is `super().__init__(...)` or
+    `Base.__init__(self, ...)`.
     """
     classes = [
-        (name, cls, [_dotted(b, aliases) for b in cls.bases])
+        (name, cls.name, [_dotted(b, aliases) for b in cls.bases], cls)
         for name, tree in trees.items()
         for aliases in [_aliases(tree)]
         for cls in ast.walk(tree)
         if isinstance(cls, ast.ClassDef)
     ]
+    classes += [
+        (name, new, [named], None)
+        for name, tree in trees.items()
+        for new, named in _class_aliases(tree, _aliases(tree))
+    ]
+    library = (_SIZE_HANDLER, _TIME_HANDLER)
     kinds: dict[str, set[str]] = {}
-    with_init = {c.name for _, c, _ in classes if any(getattr(n, "name", None) == "__init__" for n in c.body)}
+    with_init = {
+        made for _, made, _, cls in classes
+        if cls is not None and any(getattr(n, "name", None) == "__init__" for n in cls.body)
+    }  # fmt: skip
     size = None
     while size != (size := (sum(map(len, kinds.values())), len(with_init))):
-        for _, cls, bases in classes:
+        for _, made, bases, _ in classes:
             for base in bases:
                 last = base.split(".")[-1]
                 if base in _PLAIN_HANDLERS:
                     found = {"plain"}
-                elif base in (_SIZE_HANDLER, _TIME_HANDLER):
+                elif base in library:
                     found = {base}
                 else:
                     found = kinds.get(last, set())
                     if found and last in with_init:
-                        with_init.add(cls.name)
+                        with_init.add(made)
                 if found:
-                    kinds.setdefault(cls.name, set()).update(found)
+                    kinds.setdefault(made, set()).update(found)
     plain = {name for name, held in kinds.items() if "plain" in held}
     inherits = {
         name: kind
         for name, held in kinds.items()
-        for kind in (_SIZE_HANDLER, _TIME_HANDLER)
+        for kind in library
         if kind in held and name not in with_init
     }
-    supers: dict[str, dict[int, str]] = {name: {} for name in trees}
-    for name, cls, bases in classes:
-        if any(b.split(".")[-1] in with_init and b not in (_SIZE_HANDLER, _TIME_HANDLER) for b in bases):
-            continue  # the call reaches a class of the project, which is judged by its own
-        for kind in kinds.get(cls.name, set()) - {"plain"}:
-            for node in ast.walk(cls):
-                if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "__init__":
-                    inner = node.func.value
-                    if isinstance(inner, ast.Call) and _last_name(inner.func) == "super":
-                        supers[name][id(node)] = kind
+    supers: dict[str, dict[int, tuple]] = {name: {} for name in trees}
+    for name, made, bases, cls in classes:
+        if cls is None:
+            continue
+        aliases = _aliases(trees[name])
+        own = not any(b.split(".")[-1] in with_init and b not in library for b in bases)
+        for node in ast.walk(cls):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "__init__"):
+                continue
+            inner = node.func.value
+            if isinstance(inner, ast.Call):
+                # with a project class that has its own, the call is judged there
+                if own and _last_name(inner.func) == "super":
+                    for kind in kinds.get(made, set()) - {"plain"}:
+                        supers[name][id(node)] = (kind, 0)
+            elif node.args:
+                base = _dotted(inner, aliases)
+                kind = base if base in library else inherits.get(base.split(".")[-1])
+                if kind:
+                    supers[name][id(node)] = (kind, 1)
     return plain, supers, inherits
 
 
@@ -1758,6 +1824,60 @@ def _lock_opens(tree: ast.Module, scopes: _Scopes, aliases: dict) -> set[int]:
     return found
 
 
+def _opened(
+    tree: ast.Module, scopes: _Scopes, aliases: dict, classes: tuple, name: str, skip: frozenset[str] = frozenset()
+):
+    """(node, unbounded, target) for each place a module opens a file to hold log lines.
+
+    `classes` is what `_sink_classes` returned. A call of a name in `skip` is left out. So is an
+    open whose handle is only locked.
+    """
+    plain, supers, inherits = classes
+    locks = _lock_opens(tree, scopes, aliases)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if _last_name(node.func) in skip or id(node) in locks:
+                continue
+            through = _descriptor_source(node, tree, scopes, aliases)
+            found, target = _unbounded_call(node, aliases, plain, supers[name], inherits, through)
+        elif isinstance(node, ast.Dict):
+            found, target = _unbounded_entry(node, aliases, plain, inherits)
+        else:
+            continue
+        if found is not None:
+            yield node, found, target
+
+
+def log_files(root: Path, files: list[str], allowed: frozenset[str] = frozenset()) -> list[str]:
+    """Every place this reader sees a file opened to hold log lines, capped or not, as `path:line target`.
+
+    These are a file handler, plain or rotating, a class of the project built on one or a
+    module-level alias of one, the same as a `dictConfig` entry, `basicConfig(filename=)`,
+    `logging.config.fileConfig`, whose target is `?`, and a file opened to append. A file that is
+    opened to append and only locked is not one. A target the source does not spell is `?`.
+
+    It does not see a mode held in a variable, a handler from another package such as loguru, a
+    `getattr` or `functools.partial` spelling, or a shell redirect. So an empty list says only that
+    none of the forms above is there. An empty `unbounded_sinks` says less, since a capped handler
+    passes it.
+
+    `allowed` holds `"path target"` for a file that is not a log, spelled as for `unbounded_sinks`.
+    It covers only a file opened to append, never a handler or a logging setup.
+    """
+    trees = {name: _tree(root, name) for name in files}
+    classes = _sink_classes(trees)
+    out = []
+    for name, tree in trees.items():
+        aliases = _aliases(tree)
+        found = {
+            (node.lineno, "?" if target is None else ast.unparse(target))
+            for node, _, target in _opened(tree, _Scopes(tree), aliases, classes, name)
+            if not (_is_append_open(node, aliases) and _is_allowed(allowed, name, target))
+        }
+        out += [f"{name}:{line} {target}" for line, target in sorted(found)]
+    return out
+
+
 def unbounded_sinks(
     root: Path,
     files: list[str],
@@ -1770,9 +1890,10 @@ def unbounded_sinks(
 
     These are a `FileHandler` or `WatchedFileHandler`, or a class of the project built on one; a
     size-rotating handler with no `maxBytes` or no `backupCount`; a timed one with no `backupCount`;
-    a class of the project built on either with no `__init__` of its own, built without them; the
-    same as a `dictConfig` entry; `basicConfig(filename=)`; and a file opened to append. A file that
-    is opened to append and only locked is not one.
+    a class of the project built on either with no `__init__` of its own, built without them; a
+    module-level alias of any of these; the same as a `dictConfig` entry; `basicConfig(filename=)`;
+    `logging.config.fileConfig`; and a file opened to append. A file that is opened to append and
+    only locked is not one. What it does not see is listed at `log_files`.
 
     `bounded_by` names the project's own helpers, functions or classes, that cap a file. A sink
     passes when it stands inside one, is a call of one, or calls one with the same file, written the
@@ -1783,7 +1904,7 @@ def unbounded_sinks(
     for a file that is bounded some other way, with the target as the source writes it.
     """
     trees = {name: _tree(root, name) for name in files}
-    plain, supers, inherits = _sink_classes(trees)
+    classes = _sink_classes(trees)
     paired = [entry.split(" ", 1) for entry in capped_by_call]
     helpers = bounded_by | {helper for helper, _ in paired}
     out = []
@@ -1799,32 +1920,20 @@ def unbounded_sinks(
         }
         called = {_last_name(c.func) for c in calls}
         by_call = {target for helper, target in paired if helper in called}
-        locks = _lock_opens(tree, scopes, aliases)
         inside = [
             (n.lineno, n.end_lineno)
             for n in ast.walk(tree)
             if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in helpers
         ]
         lines = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                if _last_name(node.func) in bounded_by or id(node) in locks:
-                    continue
-                through = _descriptor_source(node, tree, scopes, aliases)
-                found, target = _unbounded_call(node, aliases, plain, supers[name], inherits, through)
-            elif isinstance(node, ast.Dict):
-                found, target = _unbounded_entry(node, aliases, plain, inherits)
-            else:
-                continue
-            if not found:
+        for node, unbounded, target in _opened(tree, scopes, aliases, classes, name, bounded_by):
+            if not unbounded:
                 continue
             if target is not None:
                 written = ast.unparse(target)
                 if scopes.key(target, node) in capped or (written in by_call and scopes.shared(target, node)):
                     continue
-            else:
-                written = None
-            if f"{name} {written}" in allowed:
+            if _is_allowed(allowed, name, target):
                 continue
             if not any(first <= node.lineno <= last for first, last in inside):
                 lines.add(node.lineno)

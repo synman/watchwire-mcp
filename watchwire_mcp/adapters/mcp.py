@@ -31,6 +31,7 @@ MAX_INTERVAL = 86400
 FAILING_AFTER = 3
 KINDS = azure.KINDS
 TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+LOG_TOOL_NAME = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 MAX_ARGUMENT_CHARS = 4000
 MAX_SELECT_CHARS = 120
 MAX_VALUES = 1000
@@ -281,6 +282,9 @@ def _refresh(key, call, target):
         error = str(exc)[:200] or type(exc).__name__
         kind = type(exc).__name__
     ms = int((time.monotonic() - started) * 1000)
+    tool = target["tool"]
+    if not (isinstance(tool, str) and LOG_TOOL_NAME.fullmatch(tool)):
+        tool = "<invalid>"
     with _LOCK:
         state = _STATE[key]
         if update is None:
@@ -291,11 +295,12 @@ def _refresh(key, call, target):
         state["running"] = False
         fails = state.get("fails", 0)
     if update is None:
-        log.warning("mcp call failed error=%s fails=%d ms=%d", kind, fails, ms)
+        log.warning("mcp call failed server=%s tool=%s error=%s fails=%d ms=%d",
+                    target["server"], tool, kind, fails, ms)
     elif "throttled" in update:
-        log.warning("mcp call throttled ms=%d", ms)
+        log.warning("mcp call throttled server=%s tool=%s ms=%d", target["server"], tool, ms)
     else:
-        log.info("mcp call ok holds=%s ms=%d", result["holds"], ms)
+        log.info("mcp call ok server=%s tool=%s holds=%s ms=%d", target["server"], tool, result["holds"], ms)
 
 
 def _pred_text(predicate):

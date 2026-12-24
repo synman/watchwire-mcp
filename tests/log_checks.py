@@ -1247,7 +1247,7 @@ def stdout_is_protocol_only(
 
 
 def _hostile_lines(canary: str) -> str:
-    """A client's handshake, then five inputs a server cannot serve, each carrying the canary."""
+    """A client's handshake, then seven inputs a server cannot serve, each carrying the canary."""
     hello = {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}},
@@ -1255,6 +1255,8 @@ def _hostile_lines(canary: str) -> str:
     ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
     hostile = [
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": canary, "arguments": {"v": canary}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "prompts/get", "params": {"name": f"{canary}\n{FORGED}"}},
+        {"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": f"file:///{canary}"}},
         {"jsonrpc": "2.0", "id": 3, "method": canary, "params": {"v": canary}},
         {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": canary}},
         {"jsonrpc": "2.0", "id": 999999, "result": {"v": canary}},
@@ -1276,9 +1278,11 @@ def sdk_text_stays_out(
     A protocol library may log a request it cannot use, whole, on the root logger, where no level of
     the product's package stops it. `spawn()` starts the real server over stdio in a new process and
     returns its `subprocess.Popen`, with pipes for stdin and stderr, and for stdout when the server
-    answers there. The check sends a handshake and five hostile inputs, each carrying `canary`: a
-    call of an unknown tool, an unknown method, a malformed notification, a reply nobody asked for
-    and a line that is not JSON. It waits `settle` seconds, closes stdin and reads the child's
+    answers there. The check sends a handshake and seven hostile inputs, each carrying `canary`: a
+    call of an unknown tool, a get of an unknown prompt whose name also holds a line break and a
+    forged log line, a read of an unknown resource, an unknown method, a malformed notification, a
+    reply nobody asked for and a line that is not JSON. A server may answer any of them with an
+    error. No line of stderr may hold the canary or start with the forged text. It waits `settle` seconds, closes stdin and reads the child's
     stderr. An empty stderr proves nothing and is red, unless `quiet` says the server writes none.
     The child must exit `returncode`.
 
@@ -1313,6 +1317,8 @@ def sdk_text_stays_out(
     said = errors if isinstance(errors, str) else errors.decode("utf-8", "replace")
     leaked = [x[:200] for x in said.splitlines() if _leak_form(x, canary)]
     assert not leaked, f"text a client sent reached the server's stderr: {leaked[:3]}"
+    forged = [x[:200] for x in said.splitlines() if x.startswith(FORGED[:23])]
+    assert not forged, f"an input forged {len(forged)} log line(s) on the server's stderr: {forged[:3]}"
     assert not unread, (
         f"the server did not read what it was sent and exited {child.returncode}, so this check proved "
         f"nothing: {said[-300:]}"

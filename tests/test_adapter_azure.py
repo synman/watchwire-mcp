@@ -555,7 +555,7 @@ def test_a_good_run_logs_one_info_line_without_the_answer(caplog):
     azure.snapshot(lambda tool, args: ["answer-text-never-logged"], tgt, start=inline)
     records = [r for r in caplog.records if r.name == LOGGER]
     assert [r.levelno for r in records] == [logging.INFO]
-    assert re.fullmatch(r"azure check ok commands=2 holds=True ms=\d+",
+    assert re.fullmatch(r"azure check ok check=c1 commands=2 holds=True ms=\d+",
                         records[0].getMessage())
     assert "answer-text-never-logged" not in caplog.text
 
@@ -574,8 +574,8 @@ def test_a_failed_run_logs_one_warning_with_the_kind_and_never_the_error_text(ca
     records = [r for r in caplog.records if r.name == LOGGER]
     assert [r.levelno for r in records] == [logging.WARNING, logging.WARNING]
     assert [re.sub(r"ms=\d+", "ms=N", r.getMessage()) for r in records] == [
-        "azure check failed error=RuntimeError fails=1 ms=N",
-        "azure check failed error=RuntimeError fails=2 ms=N"]
+        "azure check failed check=c1 error=RuntimeError fails=1 ms=N",
+        "azure check failed check=c1 error=RuntimeError fails=2 ms=N"]
     assert "stderr-text-never-logged" not in caplog.text
 
 
@@ -589,8 +589,26 @@ def test_a_throttled_run_logs_one_warning_without_the_error_text(caplog):
     azure.snapshot(call, tgt, start=inline)
     records = [r for r in caplog.records if r.name == LOGGER]
     assert [r.levelno for r in records] == [logging.WARNING]
-    assert re.fullmatch(r"azure check throttled ms=\d+", records[0].getMessage())
+    assert re.fullmatch(r"azure check throttled check=c1 ms=\d+", records[0].getMessage())
     assert "throttle-text-never-logged" not in caplog.text
+
+
+@pytest.mark.parametrize("bad", ["zz name", "zz\nname", "zz" + "a" * 63])
+def test_a_bad_check_name_logs_invalid_and_never_the_name(caplog, bad):
+    """validate refuses such a name before any run, so this drives the log site directly."""
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    tgt = target(check=bad)
+    key = azure._key(tgt)
+    azure._STATE[key] = {"fails": 0, "error": None, "running": True}
+
+    def call(tool, args):
+        raise RuntimeError("boom")
+
+    azure._refresh(key, call, tgt)
+    records = [r for r in caplog.records if r.name == LOGGER]
+    assert [re.sub(r"ms=\d+", "ms=N", r.getMessage()) for r in records] == [
+        "azure check failed check=<invalid> error=RuntimeError fails=1 ms=N"]
+    assert "zz" not in caplog.text
 
 
 def test_the_guide_claims_about_refusals_hold():

@@ -2,6 +2,7 @@
 background runs and failure safety."""
 
 import logging
+import re
 import urllib.error
 
 import pytest
@@ -265,10 +266,38 @@ def test_runs_log_the_outcome_without_the_answer_or_the_error_text(caplog):
     clock = Clock()
     run(Server(rows(["secret-200"]), RuntimeError("private detail")), target(), clock, 2)
     text = caplog.text
-    assert "mcp call ok holds=" in text
-    assert "metrics-mcp" not in text
-    assert "mcp call failed error=RuntimeError fails=1" in text
+    assert re.search(r"mcp call ok server=metrics-mcp tool=error_rate holds=\S+ ms=\d+", text)
+    assert "mcp call failed server=metrics-mcp tool=error_rate error=RuntimeError fails=1" in text
     assert "secret-200" not in text and "private detail" not in text
+
+
+def test_a_throttled_run_logs_one_warning_with_the_identity_and_never_the_error_text(caplog):
+    caplog.set_level(logging.INFO, logger="watchwire_mcp.adapters.mcp")
+
+    def call(method, args):
+        if method == "tools/list":
+            return READ_ONLY
+        raise mcp.Throttled("status 429: throttle-text-never-logged")
+
+    mcp.snapshot(call, target(), clock=Clock(), start=inline)
+    records = [r for r in caplog.records if r.name == "watchwire_mcp.adapters.mcp"]
+    assert [r.levelno for r in records] == [logging.WARNING]
+    assert re.fullmatch(r"mcp call throttled server=metrics-mcp tool=error_rate ms=\d+", records[0].getMessage())
+    assert "throttle-text-never-logged" not in caplog.text
+
+
+@pytest.mark.parametrize("bad", ["zz name", "zz\nname", "zz" + "a" * 63])
+def test_a_bad_tool_name_logs_invalid_and_never_the_name(caplog, bad):
+    """validate refuses such a name before any run, so this drives the log site directly."""
+    caplog.set_level(logging.INFO, logger="watchwire_mcp.adapters.mcp")
+    tgt = target(tool=bad)
+    key = mcp._key(tgt)
+    mcp._STATE[key] = {"fails": 0, "error": None, "running": True}
+    mcp._refresh(key, Server(rows(["x"])), tgt)
+    records = [r for r in caplog.records if r.name == "watchwire_mcp.adapters.mcp"]
+    assert [re.sub(r"ms=\d+", "ms=N", r.getMessage()) for r in records] == [
+        "mcp call failed server=metrics-mcp tool=<invalid> error=ValueError fails=1 ms=N"]
+    assert "zz" not in caplog.text
 
 
 # watch_add

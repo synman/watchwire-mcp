@@ -19,7 +19,6 @@ import gzip
 import logging
 import os
 import re
-import secrets
 import tempfile
 import time
 from pathlib import Path, PurePosixPath
@@ -88,7 +87,7 @@ def stays_bounded(
     written = peak = 0
     while written < total:
         # random text, so that compression cannot hide a file that was never removed
-        lines = [secrets.token_hex(width // 2) for _ in range(batch)]
+        lines = [os.urandom(width // 2).hex() for _ in range(batch)]
         write_lines(lines)
         written += sum(map(len, lines))
         files, size = _files(folder), _size(folder)
@@ -188,33 +187,48 @@ def _content(path: Path) -> bytes:
     return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
 
 
-def caps_at_start(start, path, max_bytes: int, keep: int, max_days: int, *, allowed_root=None) -> None:
+def caps_at_start(
+    start, path, max_bytes: int, keep: int, max_days: int, *, allowed_root=None, ignore: tuple[str, ...] = ()
+) -> None:
     """For a file several processes write: a start moves a full file aside, and count and age hold.
 
     `start()` is one start of the program that caps the file at `path`. It may pass the cap between
     starts, so nothing here judges it while it runs. `keep` is 2 or more. The folder of `path` holds
-    its log files and nothing else.
+    its log files and nothing else, but for the files `ignore` names.
+
+    `ignore` is exact file names, never a pattern, for a file the rotation leaves beside the log on
+    purpose and never writes to, such as a lock file. Such a file is not counted as an old log. It
+    must stay empty: one that holds a byte after any start fails the check. One that no start ever
+    makes fails it too, so a name that is no longer true cannot stay listed.
     """
     path = Path(path)
     folder = _folder(path.parent, allowed_root)
     assert keep >= 2, "set the kept count to 2 or more for this check"
+    assert not isinstance(ignore, str) and path.name not in ignore, "ignore is a tuple of other files' exact names"
+    assert all(name and Path(name).name == name for name in ignore), "ignore holds file names, not paths"
     path.parent.mkdir(parents=True, exist_ok=True)
+    plain_start = start
+
+    def start() -> None:
+        plain_start()
+        grown = [name for name in ignore if (folder / name).exists() and (folder / name).stat().st_size]
+        assert grown == [], f"an ignored file must stay empty and these hold bytes: {grown}"
 
     def others() -> list[Path]:
-        return [p for p in _files(folder) if p.name != path.name]
+        return [p for p in _files(folder) if p.name != path.name and p.name not in ignore]
 
     small = b"small\n"
     path.write_bytes(small)
     start()
     assert others() == [] and path.read_bytes().startswith(small), "a file under the cap was moved aside"
     for turn in range(keep + 3):
-        full = f"round {turn} ".encode() + secrets.token_hex(max_bytes).encode()[: max_bytes + 100] + b"\n"
+        full = f"round {turn} ".encode() + os.urandom(max_bytes).hex().encode()[: max_bytes + 100] + b"\n"
         path.write_bytes(full)
         start()
         assert not path.exists() or path.stat().st_size < max_bytes, "a full file was not moved aside at start"
         assert any(_content(p) == full for p in others()), f"the full file was not kept whole: {_names(folder)}"
         assert len(others()) <= keep, f"{len(others())} old files where {keep} are kept: {_names(folder)}"
-    found = _rotated(folder, {path.name})
+    found = _rotated(folder, {path.name, *ignore})
     assert len(found) >= 2, f"the kept count is {keep} and only one old file is left: {_names(folder)}"
     *old, new = found
     for one in old:
@@ -226,6 +240,8 @@ def caps_at_start(start, path, max_bytes: int, keep: int, max_days: int, *, allo
     left = [p.name for p in others() if p.stat().st_mtime < cutoff]
     assert left == [], f"files older than {max_days} days were not deleted at start: {left}"
     assert kept in {p.stat().st_ino for p in others()}, "a file newer than the age was deleted"
+    never = [name for name in ignore if not (folder / name).exists()]
+    assert never == [], f"an ignored file was never made, so drop it from the list: {never}"
 
 
 def _rename_and_create(path: Path) -> None:
@@ -244,7 +260,7 @@ def rotation_lands_in_new_file(write_line, path, rotate=None, *, allowed_root=No
     """
     path = Path(path)
     _folder(path.parent, allowed_root)
-    before, after = ("rotation-probe-" + secrets.token_hex(8) for _ in range(2))
+    before, after = ("rotation-probe-" + os.urandom(8).hex() for _ in range(2))
     write_line(before)
     assert path.is_file() and before.encode() in path.read_bytes(), f"the writer does not write {path}"
     (rotate or _rename_and_create)(path)

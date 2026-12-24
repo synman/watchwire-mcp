@@ -453,10 +453,10 @@ def _rotate_once(path):
     subprocess.run([sys.executable, str(ROTATE_SCRIPT), str(path)], check=True, timeout=60)
 
 
-@pytest.mark.xfail(strict=True, reason="the kit's caps_at_start counts the rotation lock file as a file moved aside; the lock is by design, see deploy/rotate_log.py")
 def test_the_shipped_rotation_bounds_the_log(tmp_path, small_bounds):
     path = tmp_path / LOG_FILE
-    log_bounds.caps_at_start(lambda: _rotate_once(path), path, CAP, KEPT, AGE_DAYS)
+    log_bounds.caps_at_start(lambda: _rotate_once(path), path, CAP, KEPT, AGE_DAYS,
+                             ignore=(LOG_FILE + ".rotate.lock",))
 
 
 def test_the_next_line_lands_in_the_new_file(tmp_path, small_bounds):

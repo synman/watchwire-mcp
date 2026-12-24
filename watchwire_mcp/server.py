@@ -596,7 +596,6 @@ def build_server(store):
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
-
     @logged_tool
     def watch_sources() -> dict:
         """List the 19 watch sources, what each is for and the target keys it needs.
@@ -627,7 +626,6 @@ def build_server(store):
                 "mcp_servers": sorted(mcp_source.servers()), "no_fit": no_fit()}
 
     @mcp.tool(name="watch_list", annotations={"title": "List Watches", "readOnlyHint": True})
-
     @logged_tool
     def watch_list(
         owner: Annotated[str, Field(description="Owner as " + owner_help())],
@@ -654,7 +652,6 @@ def build_server(store):
         return {"count": len(watches), "watches": [public_watch(w) for w in watches]}
 
     @mcp.tool(name="watch_events", annotations={"title": "Watch Events", "readOnlyHint": True})
-
     @logged_tool
     def watch_events(
         watch_id: Annotated[str, Field(description="Watch id from watch_list")],
@@ -681,7 +678,6 @@ def build_server(store):
         return {"watch_id": watch_id, **page}
 
     @mcp.tool(name="watch_now", annotations={"title": "Read Watch Now", "readOnlyHint": True})
-
     @logged_tool
     @off_loop
     def watch_now(
@@ -840,7 +836,6 @@ def build_server(store):
     mcp.tool(name="watch_add", annotations={"title": "Add Watch", "readOnlyHint": False})(logged_tool(off_loop(watch_add)))
 
     @mcp.tool(name="watch_edit", annotations={"title": "Edit Watch", "readOnlyHint": False})
-
     @logged_tool
     def watch_edit(
         watch_id: Annotated[str, Field(description="Watch id from watch_list")],
@@ -901,7 +896,6 @@ def build_server(store):
         return {"edited": public_watch(edited)}
 
     @mcp.tool(name="watch_tick", annotations={"title": "Answer Timer Tick", "readOnlyHint": False})
-
     @logged_tool
     def watch_tick(
         watch_id: Annotated[str, Field(description="Id of one of your timer watches")],
@@ -959,7 +953,6 @@ def build_server(store):
         return {"timer": timer.public(after), "notes": notes}
 
     @mcp.tool(name="watch_remove", annotations={"title": "Remove Watch", "readOnlyHint": False})
-
     @logged_tool
     def watch_remove(
         watch_id: Annotated[str, Field(description="Watch id from watch_list")],
@@ -995,7 +988,6 @@ def build_server(store):
         return {"removed": watch_id}
 
     @mcp.tool(name="watch_report", annotations={"title": "Report Processes", "readOnlyHint": False})
-
     @logged_tool
     def watch_report(
         node: Annotated[str, Field(description="Node name: " + config.hosts_text())],
