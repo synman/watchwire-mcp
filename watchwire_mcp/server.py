@@ -238,7 +238,10 @@ def _check_process_target(target, store):
 # does, so the SDK's own cap never sees it. Every tool here needs the bearer and no call body is large.
 TOKENLESS_MAX_BODY = 1024 * 1024
 TOKENLESS_BODY_SECONDS = 30.0
+# All such bodies the layer holds at one moment, over every connection. One caller can open many.
+TOKENLESS_MAX_HELD = 8 * 1024 * 1024
 BODY_TOO_LARGE = 413
+TOO_MUCH_HELD = 503
 
 
 class AdminTokenGate:
@@ -248,6 +251,7 @@ class AdminTokenGate:
         self._token_hash = token_hash
         self.bearer_valid = contextvars.ContextVar("watchwire_bearer_valid", default=False)
         self.checks_performed = 0
+        self.tokenless_held = 0  # bytes of tokenless bodies in memory now; changed only on the event loop
 
     def bearer_is_valid(self, header_value):
         if not header_value or not header_value.startswith("Bearer "):
@@ -280,9 +284,10 @@ class AdminTokenGate:
                 return message
         return None
 
-    async def _capped_body(self, receive):
-        """The whole request body, None when the client went away, or BODY_TOO_LARGE once more than
-        TOKENLESS_MAX_BODY bytes have arrived. It stops reading there."""
+    async def _capped_body(self, receive, held):
+        """The whole request body, None when the client went away, BODY_TOO_LARGE once more than
+        TOKENLESS_MAX_BODY bytes have arrived, or TOO_MUCH_HELD once all tokenless bodies together pass
+        TOKENLESS_MAX_HELD. It stops reading there. held[0] is what this request added to the shared count."""
         chunks, taken = [], 0
         while True:
             message = await receive()
@@ -292,11 +297,42 @@ class AdminTokenGate:
             taken += len(chunk)
             if taken > TOKENLESS_MAX_BODY:
                 return BODY_TOO_LARGE
+            if self.tokenless_held + len(chunk) > TOKENLESS_MAX_HELD:
+                return TOO_MUCH_HELD
+            self.tokenless_held += len(chunk)
+            held[0] += len(chunk)
             chunks.append(chunk)
             if not message.get("more_body", False):
                 return b"".join(chunks)
 
     async def _refuse_or_pass(self, app, scope, receive, send):
+        """_answer_or_pass, with this request's share of the shared tokenless count given back at the end."""
+        held = [0]
+        try:
+            await self._answer_or_pass(app, scope, receive, send, held)
+        finally:
+            self.tokenless_held -= held[0]
+
+    async def _pass_capped(self, app, scope, receive, send):
+        """Pass a request with no valid bearer on any other path or method, letting the app read at most
+        TOKENLESS_MAX_BODY bytes of it. Past that the app is told the client went away."""
+        taken = 0
+
+        async def counted():
+            nonlocal taken
+            if taken > TOKENLESS_MAX_BODY:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                taken += len(message.get("body", b""))
+                if taken > TOKENLESS_MAX_BODY:
+                    log.warning("tokenless body cut off path_is_mcp=false")
+                    return {"type": "http.disconnect"}
+            return message
+
+        await app(scope, counted, send)
+
+    async def _answer_or_pass(self, app, scope, receive, send, held):
         """Answer a tools/call that has no valid bearer with HTTP 403, and pass anything else on.
 
         A client that gets its headers from a helper command runs the helper again and retries
@@ -311,7 +347,7 @@ class AdminTokenGate:
             body = BODY_TOO_LARGE  # refused on its stated length, with no byte read
         else:
             try:
-                body = await asyncio.wait_for(self._capped_body(receive), TOKENLESS_BODY_SECONDS)
+                body = await asyncio.wait_for(self._capped_body(receive, held), TOKENLESS_BODY_SECONDS)
             except asyncio.TimeoutError:
                 log.warning("tokenless body refused status=408")
                 late = Response("Request body not received in time", status_code=408, headers={"Connection": "close"})
@@ -322,6 +358,10 @@ class AdminTokenGate:
         if body == BODY_TOO_LARGE:
             log.warning("tokenless body refused status=413")
             await Response("Request body too large", status_code=413)(scope, receive, send)
+            return
+        if body == TOO_MUCH_HELD:
+            log.warning("tokenless body refused status=503")
+            await Response("Too many requests without a bearer", status_code=503)(scope, receive, send)
             return
         call = self._tool_call(body)
         if call is not None:
@@ -356,6 +396,8 @@ class AdminTokenGate:
             try:
                 if not valid and scope["method"] == "POST" and scope["path"] == mcp_path:
                     await self._refuse_or_pass(app, scope, receive, send)
+                elif not valid:
+                    await self._pass_capped(app, scope, receive, send)
                 else:
                     await app(scope, receive, send)
             finally:
@@ -401,7 +443,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.1", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.2", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
