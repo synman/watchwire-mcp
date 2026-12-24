@@ -124,3 +124,4 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 - A wake reaches only the watch's owner. An owner on the same node may have no account left to run on. Own the `capacity` watch from a session on another node, or say in `instructions` that the operator must be told.
 - The stamp file for return-on-time holds one time and nothing else. Delete it only to start the wait again.
 - The reading is shared for 45 seconds. A hand run just after a switch can still name the old account. Wait a minute, or add "--cache-age 0" to the hand run.
+- Over SSH on a Mac the login keychain is locked to that session, so a hand run of "cswap list" or of a probe can say the keychain is unavailable. That is the view from SSH, not a fault of the switcher. Run the probe in the node's own login session. A pusher started at login is not hit.
