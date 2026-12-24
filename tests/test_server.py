@@ -685,7 +685,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.3.15"
+    assert sdk_names.server_version(mcp) == "0.4.0"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -1123,7 +1123,7 @@ def test_declaration_refuses_missing_admin_or_wrong_bearer(agent_client, caplog)
         response = agent_client.get("/whisper/declaration", headers=headers)
         assert response.status_code == 401
         assert response.json() == {"error": "bearer"}
-    assert "whisper route refused path=/whisper/declaration status=401 reason=bearer" in caplog.text
+    assert "whisper route refused status=401 reason=bearer" in caplog.text
     assert RELAY not in caplog.text and TOKEN not in caplog.text
 
 
@@ -1158,22 +1158,26 @@ def test_declaration_refuses_disallowed_host(agent_client):
     assert response.json() == {"error": "host"}
 
 
-def test_deliver_accepts_and_logs_id_without_body(agent_client, caplog):
+def test_deliver_logs_a_whisper_id_of_the_writers_shape_and_never_the_body(agent_client, caplog):
     caplog.set_level(logging.INFO, logger="watchwire_mcp")
-    response = agent_client.post("/whisper/deliver", json=ENVELOPE, headers=relay_auth())
+    shaped = dict(ENVELOPE, id="0123456789ab")
+    response = agent_client.post("/whisper/deliver", json=shaped, headers=relay_auth())
     assert response.status_code == 200
-    assert response.json() == {"status": "accepted", "id": "abc123"}
-    assert "whisper reply id=abc123 type=reply from=a@node-b" in caplog.text
-    assert "SECRET-REPLY-TEXT" not in caplog.text
+    assert response.json() == {"status": "accepted", "id": "0123456789ab"}
+    assert "whisper reply id=0123456789ab" in caplog.text
+    assert "a@node-b" not in caplog.text and "SECRET-REPLY-TEXT" not in caplog.text
+    assert "type=" not in caplog.text
 
 
-def test_deliver_cuts_log_fields_to_64_characters(agent_client, caplog):
+@pytest.mark.parametrize("forged", ["ab\nWARNING forged line", "0123456789ab\nforged", "0123456789 ab",
+                                    "i" * 64, "0123456789AB"])
+def test_deliver_logs_a_forged_whisper_id_as_invalid_on_one_line(agent_client, caplog, forged):
     caplog.set_level(logging.INFO, logger="watchwire_mcp")
-    response = agent_client.post("/whisper/deliver", headers=relay_auth(),
-                                 json={"id": "i" * 100, "type": "t" * 100, "body": "x",
-                                       "from": None})
+    response = agent_client.post("/whisper/deliver", json=dict(ENVELOPE, id=forged), headers=relay_auth())
     assert response.status_code == 200
-    assert "whisper reply id=%s type=%s from=none" % ("i" * 64, "t" * 64) in caplog.text
+    replies = [r.getMessage() for r in caplog.records if "whisper reply" in r.getMessage()]
+    assert replies == ["whisper reply id=<invalid>"], replies
+    assert "forged" not in caplog.text and "i" * 64 not in caplog.text
 
 
 @pytest.mark.parametrize("payload", [
@@ -1201,7 +1205,7 @@ def test_deliver_over_65536_bytes_is_413(agent_client, caplog):
                                  headers={**relay_auth(), "Content-Type": "application/json"})
     assert response.status_code == 413
     assert response.json() == {"error": "too large"}
-    assert "whisper route refused path=/whisper/deliver status=413 reason=too large" in caplog.text
+    assert "whisper route refused status=413 reason=too large" in caplog.text
 
 
 def test_deliver_refuses_without_relay_bearer(agent_client):
@@ -1664,7 +1668,8 @@ def test_adding_a_watch_logs_the_size_of_its_instructions_never_the_text(mcp, ca
     add(mcp, instructions=TOLD)
     assert "watch added" not in caplog.text
     add(mcp, instructions=TOLD, confirmed=True)
-    assert "watch added id=t1 source=jira owner=%s instructions_chars=%d" % (OWNER_A, len(TOLD)) in caplog.text
+    assert "watch added id=t1 source=jira instructions_chars=%d" % len(TOLD) in caplog.text
+    assert OWNER_A not in caplog.text
     assert "release-review" not in caplog.text
 
 

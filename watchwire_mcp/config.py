@@ -4,9 +4,11 @@ import ipaddress
 import logging
 import os
 import re
-import sys
 import urllib.parse
 
+from watchwire_mcp import log_switch
+
+VERSION = "0.4.0"
 RELAY_SESSION = "watchwire-relay"
 _MCP_URLS_REFUSAL = ("WATCHWIRE_MCP_URLS must be name=url pairs, each name once, each url https or http to a "
                      "loopback host, with no credential, query or fragment")
@@ -14,6 +16,7 @@ _MCP_BEARERS_REFUSAL = ("WATCHWIRE_MCP_BEARERS must be name=bearer pairs and eac
                         "bearer, each name once, no space in a bearer")
 _AGENT_URL_REFUSAL = "WATCHWIRE_AGENT_URL must be https, or http to a loopback host, with no path"
 
+log = logging.getLogger(__name__)
 _configured = False
 SECRET_NAMES = ("ADMIN_TOKEN", "RELAY_BEARER", "PROBE_BASIC_AUTH", "MCP_BEARERS")
 SECRET_FILE_DIR = "/run/secrets"
@@ -59,7 +62,7 @@ def load_secret_files(root=SECRET_FILE_DIR):
                 with open(os.path.join(root, entry), encoding="utf-8") as fh:
                     value = fh.read().strip()
             except (OSError, UnicodeDecodeError):
-                get_logger("config").warning("secret file %s unreadable", entry)
+                log.warning("secret file %s unreadable", entry)
                 value = ""  # mcp_bearers refuses a blank one, so an unreadable file stops the start
             _mcp_bearer_files[entry[len(MCP_BEARER_FILE_PREFIX):]] = value
     for name in SECRET_FILE_NAMES:
@@ -70,7 +73,7 @@ def load_secret_files(root=SECRET_FILE_DIR):
             with open(path, encoding="utf-8") as fh:
                 value = fh.read().strip()
         except OSError:
-            get_logger("config").warning("secret file %s unreadable", name)
+            log.warning("secret file %s unreadable", name)
             continue
         if value:
             os.environ[name] = value
@@ -183,7 +186,8 @@ def _is_loopback(host):
         return True
     try:
         return ipaddress.ip_address(host).is_loopback
-    except ValueError:
+    except ValueError as exc:
+        log.debug("%s skipped %s", "_is_loopback", type(exc).__name__)
         return False
 
 
@@ -276,31 +280,34 @@ def whisper_services_dir():
     return os.path.join(isaac_root(), "routing", "node-whisper-mcp", "services")
 
 
-CHATTY_LIBRARIES = ("mcp", "sse_starlette")
+_switch = None
 
 
-def quiet_libraries(level):
-    """Holds the SDK and its stream library at INFO or above: at DEBUG they log whole request and reply bodies."""
-    for name in CHATTY_LIBRARIES:
-        logging.getLogger(name).setLevel(max(level, logging.INFO))
+def setup_logging(switch=None):
+    """The one logging setup of the server, called once at start. Lines go to stderr only.
 
-
-def setup_logging():
-    global _configured
+    The level starts from WATCHWIRE_LOG_LEVEL and the switch file (WATCHWIRE_LOG_SWITCH, default
+    ~/.config/log-switch/watchwire-mcp) moves it while the server runs. Root handlers the SDK installed on
+    import are removed first, since their lines carry no time, level or pid; a test runner's stay.
+    """
+    global _configured, _switch
     if _configured:
         return
     level_name = env("LOG_LEVEL", "INFO").upper()
-    level = logging.getLevelName(level_name)
-    if not isinstance(level, int):
+    if level_name not in log_switch.ALLOWED:
         raise ValueError("WATCHWIRE_LOG_LEVEL names an unknown logging level: %r" % level_name)
-    logging.basicConfig(
-        stream=sys.stderr,
-        level=level,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    quiet_libraries(level)
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        if not type(handler).__module__.startswith("_pytest"):
+            root.removeHandler(handler)
+    default_path = os.path.join(os.path.expanduser("~"), ".config", "log-switch", "watchwire-mcp")
+    _switch = switch or log_switch.Switch("WATCHWIRE", path=env("LOG_SWITCH", default_path),
+                                          package="watchwire_mcp")
+    _switch.start()
     _configured = True
 
 
-def get_logger(name):
-    return logging.getLogger("watchwire_mcp." + name)
+def check_log_switch():
+    """Applies a level flip in the switch file. Called on each tool call and each poller tick."""
+    if _switch is not None:
+        _switch.check()

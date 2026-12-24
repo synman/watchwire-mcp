@@ -3,7 +3,10 @@
 Pure logic. The caller supplies the clock, the per-watch last-poll times and the call factory,
 and it prints the lines and saves the cursors this module returns.
 """
+import logging
 import base64, importlib, json, re, urllib.error
+
+log = logging.getLogger(__name__)
 
 SOURCE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 HTTP_429_TEXT = re.compile(r"(?i)\b(http|status(?:_?code)?|error|code|httperror)(\s+code)?[\s:=]{1,3}429\b|\bhttp/\d(?:\.\d)?\s+429\b|\brate.?limit(?:ed)?(?:\s+(?:exceeded|reached|hit))?\W{0,3}429\b(?!\s*(?:s\b|sec|second|ms\b|min))|\b429\s+(?:too many|rate.?limit)|too many requests")
@@ -83,9 +86,11 @@ def _poll_one(wid, w, get_call, now, last, fails):
     src, old = w["source"], w.get("cursor")
     try:
         adapter = load(src)
-    except BadSource:
+    except BadSource as exc:
+        log.debug("%s skipped %s", "_poll_one", type(exc).__name__)
         adapter = None
     except ModuleNotFoundError as e:
+        log.debug("%s skipped %s", "_poll_one", type(e).__name__)
         if e.name != "watchwire_mcp.adapters." + src:
             raise
         adapter = None
@@ -147,6 +152,7 @@ def poll_watches(watches, get_call, now, last, owner=None, transient=None, fails
                 continue
             ls, cs = _poll_one(wid, w, get_call, now, last, fails)
         except Exception as e:
+            log.debug("%s failed %s", "poll_watches", type(e).__name__)
             ls, cs = _failure(wid, w, e, transient, fails)
         lines.extend(ls)
         cursors.extend(cs)

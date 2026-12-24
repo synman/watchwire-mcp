@@ -26,6 +26,10 @@ How to run the service and the pusher day to day, and how each source behaves. N
 
 To rotate now: `python3 ~/watchwire-mcp/deploy/rotate_log.py ~/.watchwire-mcp/watchwire-mcp.log`. To read a rotated file: `gzip -dc ~/.watchwire-mcp/watchwire-mcp.log.1.gz`.
 
+## Change the log level on a running server
+
+Write `DEBUG` into the switch file: `echo DEBUG > ~/.config/log-switch/watchwire-mcp`. The server reads it on each tool call and each poller tick, so there is no restart. Remove the file to go back to the start level: `rm ~/.config/log-switch/watchwire-mcp`. A raised level ends 60 minutes after the file was written, unless the file sets `until=` with a time. `ERROR` is refused.
+
 ## Timings
 
 | Value | Setting | Where it is set (proof) |

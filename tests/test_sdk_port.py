@@ -115,7 +115,7 @@ def test_tool_error_is_logged_as_its_original_type_without_its_text(live, caplog
                                                 "owner": OWNER})
     assert sdk_names.is_error(result) is True
     tool_records = [r for r in caplog.records if "tool watch_add failed" in r.getMessage()]
-    assert tool_records, "log_tool_calls wrote no failure record"
+    assert tool_records, "the tool's wrapper wrote no failure record"
     assert all("error=ValueError" in r.getMessage() for r in tool_records)
     server_side = [r for r in caplog.records if r.name.startswith(("watchwire_mcp", "mcp.server"))]
     assert server_side
@@ -173,15 +173,9 @@ def test_two_process_adds_cannot_define_one_check_two_ways(store, monkeypatch):
 
 @pytest.fixture
 def debug_logging(caplog):
-    """The log as WATCHWIRE_LOG_LEVEL=DEBUG leaves it, with the library levels put back after."""
-    from watchwire_mcp import config
-    loggers = [logging.getLogger(name) for name in config.CHATTY_LIBRARIES]
-    before = [logger.level for logger in loggers]
-    config.quiet_libraries(logging.DEBUG)
-    caplog.set_level(logging.DEBUG)
-    yield caplog
-    for logger, level in zip(loggers, before):
-        logger.setLevel(level)
+    """The log as WATCHWIRE_LOG_LEVEL=DEBUG leaves it: the product's own lines at DEBUG, the libraries at WARNING."""
+    caplog.set_level(logging.DEBUG, logger="watchwire_mcp")
+    return caplog
 
 
 def test_a_tool_crash_is_logged_by_type_only_on_both_sdks(live, monkeypatch, debug_logging):
@@ -206,8 +200,10 @@ def test_an_argument_of_the_wrong_type_never_reaches_the_log(live, debug_logging
     # On 1.x the reply echoes the bad value back to the caller who sent it. The log must not hold it.
     call_over_http(live, "watch_list", {"owner": ["ARGMARK7"]})
     lines = [logging.Formatter().format(record) for record in debug_logging.records]
+    assert lines, "no log line at all: the check would prove nothing"
     assert not any("ARGMARK7" in line for line in lines), lines
-    assert any("tool watch_list failed error=" in line for line in lines), "the call must have reached the tool layer"
+    outcomes = [line for line in lines if "tool watch_list failed error=" in line]
+    assert len(outcomes) == 1, lines  # refused before the tool runs: the wrapper writes its one line, with the name
 
 
 def test_a_tokenless_request_leaves_no_line_holding_its_query(store, monkeypatch, caplog, capfd):
@@ -296,7 +292,6 @@ def test_a_stray_reply_and_an_unknown_tool_name_never_reach_the_log(live, debug_
     formatter = logging.Formatter()
     lines = [formatter.format(record) for record in debug_logging.records]
     assert not any("MARKF" in line or "MARKH" in line for line in lines)
-    assert any("tool <unknown> failed error=" in line for line in lines), "the unknown call is still logged, without its name"
     if sdk.SDK_MAJOR == 1:
         assert any(record.name.startswith("mcp.") and "mcp library line withheld" in record.getMessage()
                    for record in debug_logging.records), "an SDK child logger's line must have been reached and withheld"
@@ -412,7 +407,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.3.15"
+    assert sdk_names.server_version(mcp) == "0.4.0"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]
@@ -584,3 +579,41 @@ def test_a_withheld_sdk_line_keeps_its_file_line_and_exception_type_only():
         sdk._ROOT_LIBRARY_TEXT.filter(record)
     assert logging.Formatter().format(crashed) == "mcp library line withheld file=anything.py line=41 exception=ValueError"
     assert logging.Formatter().format(plain) == "mcp library line withheld file=anything.py line=7 exception=none"
+
+
+def _outcome_lines(caplog, level, pattern):
+    """The records of this process at the level whose message matches the pattern: the tool's outcome lines."""
+    return [r.getMessage() for r in caplog.records if r.levelno == level and re.search(pattern, r.getMessage())]
+
+
+def test_an_unknown_tool_writes_exactly_one_line_without_the_sent_name(live, debug_logging):
+    call_over_http(live, "MARKU", {})
+    lines = [logging.Formatter().format(r) for r in debug_logging.records]
+    assert lines, "no log line at all: the check would prove nothing"
+    assert not any("MARKU" in line for line in lines), lines
+    outcomes = _outcome_lines(debug_logging, logging.WARNING, r"^tool <unknown> failed error=")
+    assert len(outcomes) == 1, lines
+
+
+def test_a_wrong_type_argument_writes_exactly_one_line_with_the_tool_name(live, debug_logging):
+    call_over_http(live, "watch_list", {"owner": ["ARGMARK8"]})
+    lines = [logging.Formatter().format(r) for r in debug_logging.records]
+    assert lines, "no log line at all: the check would prove nothing"
+    assert not any("ARGMARK8" in line for line in lines), lines
+    outcomes = _outcome_lines(debug_logging, logging.WARNING, r"^tool watch_list failed error=")
+    assert len(outcomes) == 1, lines
+
+
+def test_a_normal_call_writes_exactly_one_outcome_line(live, debug_logging):
+    call_over_http(live, "watch_sources", {})
+    outcomes = _outcome_lines(debug_logging, logging.INFO, r"^tool watch_sources ok ms=")
+    assert len(outcomes) == 1, [r.getMessage() for r in debug_logging.records]
+    assert not _outcome_lines(debug_logging, logging.WARNING, r"^tool watch_sources failed")
+
+
+def test_a_tool_that_raises_writes_exactly_one_outcome_line(live, debug_logging):
+    call_over_http(live, "watch_add", {"watch_id": None, "source": "jira", "target": {"key": "X-1", "x": "x"},
+                                       "owner": OWNER})
+    outcomes = _outcome_lines(debug_logging, logging.WARNING, r"^tool watch_add failed error=ValueError ")
+    assert len(outcomes) == 1, [r.getMessage() for r in debug_logging.records]
+    assert not _outcome_lines(debug_logging, logging.INFO, r"^tool watch_add ok ")

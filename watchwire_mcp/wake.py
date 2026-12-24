@@ -1,5 +1,6 @@
 """Wake path: turn a poll's lines into one S2 task whisper per owner."""
 
+import logging
 import json
 import sys
 import urllib.error
@@ -13,7 +14,7 @@ _SEND_PATH = "/api/federation/send"
 _AGENT_TIMEOUT = 20
 _MAX_REPLY_BYTES = 65536
 
-log = config.get_logger("wake")
+log = logging.getLogger(__name__)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -31,7 +32,8 @@ def _refusal(exc):
     """The agent's own error text from an HTTP error answer, on one line and at most 120 characters, or None."""
     try:
         text = json.loads(exc.read(_MAX_REPLY_BYTES))["error"]
-    except Exception:
+    except Exception as exc:
+        log.debug("%s skipped %s", "_refusal", type(exc).__name__)
         return None
     return " ".join(text.split())[:120] if isinstance(text, str) else None
 
@@ -57,9 +59,11 @@ def agent_writer(base_url, bearer, opener=None):
                 raise ValueError("reply is not an object")
             return document
         except urllib.error.HTTPError as exc:
+            log.debug("%s failed %s", "write", type(exc).__name__)
             cause = "http_%d" % exc.code
             refusal = _refusal(exc)
-        except Exception:
+        except Exception as exc:
+            log.debug("%s failed %s", "write", type(exc).__name__)
             cause = "unreachable"
         log.warning("wake agent send failed cause=%s%s", cause, " refusal=%s" % refusal if refusal else "")
         return {"error": cause if cause.startswith("http_") else "agent_unreachable"}

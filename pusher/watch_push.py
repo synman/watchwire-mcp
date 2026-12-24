@@ -14,6 +14,7 @@ network call.
 import argparse
 import concurrent.futures
 import glob
+import importlib.metadata
 import json
 import logging
 import os
@@ -29,7 +30,8 @@ if REPO_ROOT not in sys.path:
 
 from watchwire_mcp.checks import (  # noqa: E402
     MAX_CHECKS, NAME_RE, bounded_search, real_path_protected, validate_check, validate_checks)
-from watchwire_mcp.config import take_secrets  # noqa: E402
+from watchwire_mcp.config import VERSION, take_secrets  # noqa: E402
+from watchwire_mcp.log_switch import Switch  # noqa: E402
 from watchwire_mcp.mcpcall import Client  # noqa: E402
 
 log = logging.getLogger("watch_push")
@@ -103,7 +105,8 @@ def tmux_session(session, run=None):
     runner = run or subprocess.run
     try:
         proc = runner(["tmux", "has-session", "-t", session], capture_output=True, timeout=RUN_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("%s failed %s", "tmux_session", type(exc).__name__)
         return False
     return proc.returncode == 0
 
@@ -113,7 +116,8 @@ def process(match, run=None, self_pid=None):
     own_pid = os.getpid() if self_pid is None else self_pid
     try:
         proc = runner(PS_ARGS, capture_output=True, text=True, timeout=RUN_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("%s failed %s", "process", type(exc).__name__)
         return False
     if proc.returncode != 0:
         return False
@@ -133,7 +137,8 @@ def probe(argv, run=None):
     runner = run or subprocess.run
     try:
         proc = runner(argv, capture_output=True, timeout=RUN_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("%s failed %s", "probe", type(exc).__name__)
         return False
     return proc.returncode == 0
 
@@ -145,7 +150,8 @@ def heartbeat_file(path, max_age, now=None):
         return False
     try:
         mtime = os.path.getmtime(os.path.expanduser(path))
-    except OSError:
+    except OSError as exc:
+        log.debug("%s skipped %s", "heartbeat_file", type(exc).__name__)
         return False
     return clock() - mtime <= max_age
 
@@ -161,7 +167,8 @@ def log_match(path, regex):
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - LOG_TAIL))
             text = fh.read(LOG_TAIL).decode("utf-8", errors="replace")
-    except OSError:
+    except OSError as exc:
+        log.debug("%s skipped %s", "log_match", type(exc).__name__)
         return False
     return bounded_search(regex, text)[0]
 
@@ -187,7 +194,8 @@ def _last_record(path):
             fh.seek(max(0, fh.tell() - LOG_TAIL))
             lines = fh.read(LOG_TAIL).splitlines()
         record = json.loads(lines[-1]) if lines else None
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError) as exc:
+        log.debug("%s skipped %s", "_last_record", type(exc).__name__)
         return None
     return record if isinstance(record, dict) else None
 
@@ -349,7 +357,8 @@ def load_cached_checks(path):
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as fh:
             items = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        log.debug("%s skipped %s", "load_cached_checks", type(exc).__name__)
         return []
     if not isinstance(items, list):
         return []
@@ -429,7 +438,7 @@ def dry_run(checks, run=None, now=None, self_pid=None, probes=None):
 
 
 def usage_error(message):
-    print("config error: %s" % message, file=sys.stderr)
+    log.error("config error: %s", message)
     return 2
 
 
@@ -441,8 +450,9 @@ def main(argv=None):
     parser.add_argument("--checks", help="with --dry-run: JSON list of check objects to test")
     args = parser.parse_args(argv)
     take_secrets()
-    logging.basicConfig(stream=sys.stderr, level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # Its own switch: WATCHWIRE_PUSH_LOG_LEVEL and WATCHWIRE_PUSH_LOG_SWITCH, default watchwire-push.
+    Switch("WATCHWIRE_PUSH", package="watch_push").start()
+    log.info("start version=%s sdk=%s", VERSION, importlib.metadata.version("mcp"))
     if args.dry_run and args.checks is None:
         return usage_error("--dry-run needs --checks FILE")
     if args.checks is not None and not args.dry_run:
@@ -451,8 +461,9 @@ def main(argv=None):
         config = load_config(args.config)
         checks = load_checks_file(args.checks) if args.dry_run else None
     except ConfigError as exc:
-        print("config error: %s" % exc, file=sys.stderr)
+        log.error("config error: %s", exc)
         return 2
+    log.debug("config loaded probes=%d", len(config["probes"]))
     if args.dry_run:
         dry_run(checks, probes=config["probes"])
         return 0

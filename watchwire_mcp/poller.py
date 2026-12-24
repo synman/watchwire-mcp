@@ -1,5 +1,6 @@
 """Poll loop for watchwire-mcp: poll live watches, wake each owner once, save cursors after a sent wake."""
 
+import logging
 import concurrent.futures
 import json
 import os
@@ -13,7 +14,7 @@ from watchwire_mcp import config, wake
 from watchwire_mcp.adapters import timer
 from watchwire_mcp.digest import mask
 
-log = config.get_logger("poller")
+log = logging.getLogger(__name__)
 
 CHAT_POLL_SECONDS = 60
 CHAT_FIELDS = ("match", "text_chars", "max_messages", "include_system", "flags", "agent_posts",
@@ -209,7 +210,8 @@ class Poller:
             return after
         try:
             self.store.change_cursor(wid, merged)
-        except KeyError:
+        except KeyError as exc:
+            log.debug("%s skipped %s", "_change_timer", type(exc).__name__)
             pass
 
     @staticmethod
@@ -366,6 +368,7 @@ class Poller:
 
     def run(self, stop, tick=15):
         while not stop.is_set():
+            config.check_log_switch()  # a level flip in the switch file applies to each tick
             try:
                 self.step()
             except Exception as exc:

@@ -4,8 +4,11 @@ Pure functions only. A timer reads nothing, so it has no snapshot and no diff. I
 the poller asks due(), sends line(), then saves fired(); watch_tick saves answered().
 """
 
+import logging
 import re
 from datetime import datetime, timezone
+
+log = logging.getLogger(__name__)
 
 SOURCE = "timer"
 MOUNT = None
@@ -41,7 +44,8 @@ def rounded(text, name):
 def _clock_time(text):
     try:
         when = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", text))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        log.debug("%s skipped %s", "_clock_time", type(exc).__name__)
         when = None
     if when is None or when.tzinfo is None:
         raise ValueError("timer at must be a date and time with its offset, such as 2026-01-31T09:00-05:00")

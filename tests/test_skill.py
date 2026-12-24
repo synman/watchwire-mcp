@@ -79,11 +79,12 @@ def test_the_skill_is_served_on_2x_and_absent_on_1x(store, served_host):
         assert "skill://" not in listed.text
 
 
-def test_without_the_skills_extension_the_server_starts_and_says_why(store, capsys, monkeypatch):
+def test_without_the_skills_extension_the_server_starts_and_says_why(store, caplog, monkeypatch):
     monkeypatch.setitem(sys.modules, "mcp.extensions.skills.server", None)
     mcp = server.build_server(store)
-    lines = capsys.readouterr().err.splitlines()
-    assert len(lines) == 1 and lines[0].startswith("watchwire-mcp: skills are not served: ")
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("skills are not served: ")]
+    assert len(lines) == 1, lines
+    lines = ["watchwire-mcp: " + lines[0]]
     expected = "mcp 1.x has no skills extension" if sdk.SDK_MAJOR == 1 else "None in sys.modules"
     assert expected in lines[0]
     assert not sdk.skills_served()

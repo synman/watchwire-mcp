@@ -291,17 +291,17 @@ def test_dry_run_with_checks_prints_names_and_booleans_and_makes_no_client(tmp_p
     assert FakeClient.instances == []
 
 
-def test_dry_run_without_checks_exits_2(tmp_path, capsys):
+def test_dry_run_without_checks_exits_2(tmp_path, caplog):
     config_path = write_config(tmp_path)
     assert watch_push.main(["--config", config_path, "--once", "--dry-run"]) == 2
-    assert "config error: --dry-run needs --checks FILE" in capsys.readouterr().err
+    assert "config error: --dry-run needs --checks FILE" in caplog.text
 
 
-def test_checks_without_dry_run_exits_2(tmp_path, capsys):
+def test_checks_without_dry_run_exits_2(tmp_path, caplog):
     config_path = write_config(tmp_path)
     checks_path = write_json(tmp_path, "checks.json", [tmux("agent-a")])
     assert watch_push.main(["--config", config_path, "--once", "--checks", checks_path]) == 2
-    assert "config error: --checks needs --dry-run" in capsys.readouterr().err
+    assert "config error: --checks needs --dry-run" in caplog.text
 
 
 @pytest.mark.parametrize("bad", [
@@ -313,21 +313,21 @@ def test_checks_without_dry_run_exits_2(tmp_path, capsys):
     [{"name": "a", "kind": "process", "match": ""}],
     [{"name": "a", "kind": "heartbeat_file", "path": "~/x", "max_age": True}],
 ])
-def test_bad_checks_file_exits_2(tmp_path, capsys, bad):
+def test_bad_checks_file_exits_2(tmp_path, caplog, bad):
     config_path = write_config(tmp_path)
     checks_path = write_json(tmp_path, "checks.json", bad)
     assert watch_push.main(["--config", config_path, "--once", "--dry-run", "--checks", checks_path]) == 2
-    err = capsys.readouterr().err
+    err = caplog.text
     assert "config error:" in err
     assert "bad name!" not in err
 
 
-def test_bad_config_exits_2(tmp_path, capsys):
+def test_bad_config_exits_2(tmp_path, caplog):
     no_node = write_json(tmp_path, "nonode.json", {"url": "u"})
     assert watch_push.main(["--config", no_node, "--once"]) == 2
     with_checks = write_config(tmp_path, checks=[tmux("agent-a")])
     assert watch_push.main(["--config", with_checks, "--once"]) == 2
-    assert "config error:" in capsys.readouterr().err
+    assert "config error:" in caplog.text
 
 
 def test_process_check_excludes_pusher_own_line_via_main_path(tmp_path, monkeypatch, capsys):
@@ -961,3 +961,15 @@ def test_checks_run_side_by_side_and_keep_their_own_results():
     checks = [tmux("n%03d" % i, session="n%03d" % i) for i in range(watch_push.CHECK_WORKERS)]
     assert watch_push.run_checks(checks, run=run) == {
         check["name"]: check["name"] != "n001" for check in checks}
+
+
+def test_a_config_error_reaches_the_real_stderr_of_the_program(tmp_path):
+    """The program run as a process: its config error line reaches stderr in the log format, with exit 2."""
+    config_path = write_config(tmp_path)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    run = subprocess.run([sys.executable, os.path.join(root, "pusher", "watch_push.py"), "--config", config_path,
+                          "--once", "--dry-run"], capture_output=True, text=True, timeout=60,
+                         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+    assert run.returncode == 2, run.stderr
+    assert "INFO watch_push pid=" in run.stderr and " start version=" in run.stderr, run.stderr
+    assert "ERROR watch_push pid=" in run.stderr and "config error: --dry-run needs --checks FILE" in run.stderr, run.stderr

@@ -1,5 +1,6 @@
 """SQLite store for watchwire-mcp: watches, their cursors, and a bounded event log per watch."""
 
+import logging
 import contextlib
 import json
 import os
@@ -38,7 +39,7 @@ EVENT_CAP = 200
 SUMMARY_CAP = 300
 
 
-log = config.get_logger("store")
+log = logging.getLogger(__name__)
 
 
 def _clock(now):
@@ -279,4 +280,5 @@ class Store:
                        if n.startswith("watchwire-") and n.endswith(".db"))
         for name in names[:max(0, len(names) - keep)]:
             os.remove(os.path.join(dest_dir, name))
+        log.info("backup written pruned=%d", max(0, len(names) - keep))
         return dest

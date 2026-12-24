@@ -2,10 +2,13 @@
 
 import asyncio
 import contextvars
+import importlib.metadata
 import functools
 import hashlib
 import hmac
+import inspect
 import json
+import logging
 import os
 import re
 import secrets
@@ -20,7 +23,8 @@ from watchwire_mcp.adapters import servicenow, timer
 from watchwire_mcp.checks import MAX_CHECKS, definition, validate_checks
 from watchwire_mcp.store import SOURCES, Store, expiry
 
-log = config.get_logger("server")
+# An explicit name: run as `python -m watchwire_mcp.server` the module is __main__, outside the package the switch moves.
+log = logging.getLogger("watchwire_mcp.server")
 # One process-wide lock: two overlapping watch_add calls for process targets must not define one check two ways.
 PROCESS_ADD_LOCK = threading.Lock()
 
@@ -202,6 +206,96 @@ def off_loop(fn):
     return threaded
 
 
+def _ms(started):
+    return int((time.monotonic() - started) * 1000)
+
+
+def _tool_outcome(name, started, exc=None):
+    ms = _ms(started)
+    if exc is None:
+        log.info("tool %s ok ms=%s", name, ms)
+    else:
+        # refusing() and the SDK wrap the original exception in ToolError; log the original's type.
+        cause = exc
+        while isinstance(cause, sdk.ToolError) and cause.__cause__ is not None:
+            cause = cause.__cause__
+        log.warning("tool %s failed error=%s ms=%s", name, type(cause).__name__, ms)
+
+
+# The call in progress, as a list that logged_tool appends to once the call reaches its tool. log_tool_calls
+# reads it: a call with no entry never reached a tool, so the wrapper writes its one outcome line.
+_reached = contextvars.ContextVar("reached", default=None)
+
+
+def _mark_reached():
+    mark = _reached.get()
+    if mark is not None:
+        mark.append(True)
+
+
+def log_tool_calls(mcp):
+    """Writes the one outcome line of a call that never reached its tool: an unknown name, or an argument the SDK
+    refuses before the tool runs. The name is logged only when it is a registered tool, else <unknown>."""
+    original = mcp._tool_manager.call_tool
+
+    async def logged(called, *args, **kwargs):
+        name = called if called in sdk.registered_tools(mcp) else "<unknown>"
+        mark = []
+        token = _reached.set(mark)
+        started = time.monotonic()
+        try:
+            return await original(called, *args, **kwargs)
+        except Exception as exc:
+            if not mark:
+                _tool_outcome(name, started, exc)
+            raise
+        finally:
+            _reached.reset(token)
+
+    mcp._tool_manager.call_tool = logged
+
+
+def logged_tool(fn):
+    """Logs each call of the tool under it: a DEBUG line at the call, then an outcome line with the time taken.
+
+    Stacked under @mcp.tool on every tool, so the line names the tool and never an argument. The level switch is
+    checked first, so a flip applies to this call.
+    """
+    name = fn.__name__
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def call(*args, **kwargs):
+            _mark_reached()
+            config.check_log_switch()
+            log.debug("tool %s call", name)
+            started = time.monotonic()
+            try:
+                result = await fn(*args, **kwargs)
+            except Exception as exc:
+                _tool_outcome(name, started, exc)
+                raise
+            _tool_outcome(name, started)
+            return result
+
+        return call
+
+    @functools.wraps(fn)
+    def call(*args, **kwargs):
+        _mark_reached()
+        config.check_log_switch()
+        log.debug("tool %s call", name)
+        started = time.monotonic()
+        try:
+            result = fn(*args, **kwargs)
+        except Exception as exc:
+            _tool_outcome(name, started, exc)
+            raise
+        _tool_outcome(name, started)
+        return result
+
+    return call
+
+
 ONCE_TIMER = "a timer takes no once: use after or at for a single wake"
 
 
@@ -284,7 +378,8 @@ class AdminTokenGate:
         """The first tools/call in an MCP request body, or None. Every tool here is gated."""
         try:
             payload = json.loads(body)
-        except (ValueError, RecursionError):
+        except (ValueError, RecursionError) as exc:
+            log.debug("%s skipped %s", "_tool_call", type(exc).__name__)
             return None
         for message in payload if isinstance(payload, list) else [payload]:
             if isinstance(message, dict) and message.get("method") == "tools/call":
@@ -481,29 +576,6 @@ class AdminTokenGate:
         return wrapped
 
 
-def log_tool_calls(mcp):
-    original = mcp._tool_manager.call_tool
-
-    async def logged(called, *args, **kwargs):
-        # The name is the caller's text until it is a tool this server has: only a known name is logged.
-        name = called if called in sdk.registered_tools(mcp) else "<unknown>"
-        started = time.monotonic()
-        try:
-            result = await original(called, *args, **kwargs)
-        except Exception as exc:
-            # refusing() and the SDK wrap the original exception in ToolError; log the original's type.
-            cause = exc
-            while isinstance(cause, sdk.ToolError) and cause.__cause__ is not None:
-                cause = cause.__cause__
-            log.warning("tool %s failed error=%s ms=%s", name, type(cause).__name__,
-                        int((time.monotonic() - started) * 1000))
-            raise
-        log.info("tool %s ok ms=%s", name, int((time.monotonic() - started) * 1000))
-        return result
-
-    mcp._tool_manager.call_tool = logged
-
-
 def transport_security():
     from mcp.server.transport_security import TransportSecuritySettings
 
@@ -520,10 +592,12 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.15", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), config.VERSION, SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
+
+    @logged_tool
     def watch_sources() -> dict:
         """List the 19 watch sources, what each is for and the target keys it needs.
 
@@ -553,6 +627,8 @@ def build_server(store):
                 "mcp_servers": sorted(mcp_source.servers()), "no_fit": no_fit()}
 
     @mcp.tool(name="watch_list", annotations={"title": "List Watches", "readOnlyHint": True})
+
+    @logged_tool
     def watch_list(
         owner: Annotated[str, Field(description="Owner as " + owner_help())],
         state: Annotated[str, Field(description="active, closed, stopped or all; default active")] = "active",
@@ -578,6 +654,8 @@ def build_server(store):
         return {"count": len(watches), "watches": [public_watch(w) for w in watches]}
 
     @mcp.tool(name="watch_events", annotations={"title": "Watch Events", "readOnlyHint": True})
+
+    @logged_tool
     def watch_events(
         watch_id: Annotated[str, Field(description="Watch id from watch_list")],
         since: Annotated[int, Field(description="Return events with seq above this; default 0")] = 0,
@@ -603,6 +681,8 @@ def build_server(store):
         return {"watch_id": watch_id, **page}
 
     @mcp.tool(name="watch_now", annotations={"title": "Read Watch Now", "readOnlyHint": True})
+
+    @logged_tool
     @off_loop
     def watch_now(
         watch_id: Annotated[str, Field(description="Watch id from watch_list")],
@@ -710,7 +790,8 @@ def build_server(store):
         if watch_id is not None:
             try:
                 store.get(watch_id)
-            except KeyError:
+            except KeyError as exc:
+                log.debug("%s skipped %s", "watch_add", type(exc).__name__)
                 pass
             else:
                 raise ValueError("watch already exists: %s" % watch_id)
@@ -749,16 +830,18 @@ def build_server(store):
                 _check_process_target(target, store)
             watch = store.add(watch_id, source, target, owner, days=days, instructions=instructions,
                               cursor=cursor, expires=expires, once=once)
-        log.info("watch added id=%s source=%s owner=%s instructions_chars=%d", watch_id, source, owner,
+        log.info("watch added id=%s source=%s instructions_chars=%d", watch_id, source,
                  len(instructions or ""))
         return {"added": public_watch(watch), **extra}
 
     # Python 3.13 strips docstring indentation, so the gap inside the phrase is any whitespace.
     watch_add.__doc__ = re.sub(r"one of the\s+served hosts", lambda _m: config.hosts_text(),
                                watch_add.__doc__, count=1)
-    mcp.tool(name="watch_add", annotations={"title": "Add Watch", "readOnlyHint": False})(off_loop(watch_add))
+    mcp.tool(name="watch_add", annotations={"title": "Add Watch", "readOnlyHint": False})(logged_tool(off_loop(watch_add)))
 
     @mcp.tool(name="watch_edit", annotations={"title": "Edit Watch", "readOnlyHint": False})
+
+    @logged_tool
     def watch_edit(
         watch_id: Annotated[str, Field(description="Watch id from watch_list")],
         owner: Annotated[str, Field(description="Owner as " + owner_help() + "; must match the watch's owner")],
@@ -814,10 +897,12 @@ def build_server(store):
             edited = store.edit(watch_id, owner, changes)
         except KeyError:
             raise ValueError(over) from None
-        log.info("watch edited id=%s owner=%s fields=%s", watch_id, owner, ",".join(sorted(changes)))
+        log.info("watch edited id=%s fields=%s", watch_id, ",".join(sorted(changes)))
         return {"edited": public_watch(edited)}
 
     @mcp.tool(name="watch_tick", annotations={"title": "Answer Timer Tick", "readOnlyHint": False})
+
+    @logged_tool
     def watch_tick(
         watch_id: Annotated[str, Field(description="Id of one of your timer watches")],
         owner: Annotated[str, Field(description="Owner as " + owner_help() + "; must match the watch's owner")],
@@ -874,6 +959,8 @@ def build_server(store):
         return {"timer": timer.public(after), "notes": notes}
 
     @mcp.tool(name="watch_remove", annotations={"title": "Remove Watch", "readOnlyHint": False})
+
+    @logged_tool
     def watch_remove(
         watch_id: Annotated[str, Field(description="Watch id from watch_list")],
         owner: Annotated[str, Field(description="Owner as " + owner_help() + "; must match the watch's owner")],
@@ -908,6 +995,8 @@ def build_server(store):
         return {"removed": watch_id}
 
     @mcp.tool(name="watch_report", annotations={"title": "Report Processes", "readOnlyHint": False})
+
+    @logged_tool
     def watch_report(
         node: Annotated[str, Field(description="Node name: " + config.hosts_text())],
         report: Annotated[dict, Field(description="Object of process name to true (up) or false (down); at most 128 entries")],
@@ -966,17 +1055,12 @@ DECLARATION = {"whisper": 1, "session": config.RELAY_SESSION, "deliver": DELIVER
 _DELIVER_MAX_BYTES = 65536
 
 
-def _cut(value):
-    return str(value)[:64]
-
-
 def add_whisper_routes(mcp, relay_hash):
     """Register the host agent's two routes. Each checks the Host header, then the relay bearer."""
     from starlette.responses import JSONResponse
 
     def refuse(request, status, reason):
-        log.warning("whisper route refused path=%s status=%s reason=%s", request.url.path,
-                    status, reason)
+        log.warning("whisper route refused status=%s reason=%s", status, reason)
         return JSONResponse({"error": reason}, status_code=status)
 
     def check(request):
@@ -1014,17 +1098,23 @@ def add_whisper_routes(mcp, relay_hash):
         raw = b"".join(chunks)
         try:
             document = json.loads(raw)
-        except ValueError:
+        except ValueError as exc:
+            log.debug("%s skipped %s", "deliver", type(exc).__name__)
             document = None
         if not (isinstance(document, dict)
                 and all(isinstance(document.get(key), str) for key in ("id", "type", "body"))):
             return refuse(request, 400, "malformed")
-        log.info("whisper reply id=%s type=%s from=%s", _cut(document["id"]),
-                 _cut(document["type"]), _cut(document.get("from") or "none"))
+        # node-whisper mints each whisper id as secrets.token_hex(6): 12 lowercase hex characters. Any other body id
+        # could hold a newline or a space that forges a line, so it is logged as <invalid>, never as sent.
+        shown = document["id"] if WHISPER_ID.fullmatch(document["id"]) else "<invalid>"
+        log.info("whisper reply id=%s", shown)
         return JSONResponse({"status": "accepted", "id": document["id"]})
 
     mcp.custom_route(DECLARATION_PATH, methods=["GET"])(declaration)
     mcp.custom_route(DELIVER_PATH, methods=["POST"])(deliver)
+
+
+WHISPER_ID = re.compile(r"[0-9a-f]{12}")
 
 
 def build_http_app(mcp, gate, relay_hash=None):
@@ -1098,7 +1188,8 @@ def main():
     thread = threading.Thread(target=poller.Poller(store, wake.send).run, args=(stop,),
                               daemon=True)
     thread.start()
-    log.info("watchwire-mcp starting port=%s", config.port())
+    log.info("start version=%s sdk=%s", config.VERSION, importlib.metadata.version("mcp"))
+    log.info("listening port=%s", config.port())
     try:
         uvicorn.run(app, host=config.bind(), port=config.port(), **UVICORN_LOGGING)
     finally:

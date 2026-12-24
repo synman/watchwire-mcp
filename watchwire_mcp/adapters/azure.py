@@ -6,6 +6,7 @@ a background thread when the last one is older than the check's interval. A fail
 last good answer and is never read as a change; three failed runs in a row are reported once.
 """
 
+import logging
 import ast
 import hashlib
 import json
@@ -20,7 +21,7 @@ import urllib.parse
 from watchwire_mcp import config
 from watchwire_mcp.engine import HTTP_429_TEXT
 
-log = config.get_logger("adapters.azure")
+log = logging.getLogger(__name__)
 
 SOURCE = "azure"
 MOUNT = None
@@ -388,8 +389,10 @@ def _refresh(key, call, target):
         result = dict(zip(("holds", "digest", "value"), evaluate(values, target["predicate"])))
         update = {"result": result, "fails": 0, "error": None}
     except Throttled as exc:
+        log.debug("%s failed %s", "_refresh", type(exc).__name__)
         update = {"throttled": str(exc)}
     except Exception as exc:
+        log.debug("%s failed %s", "_refresh", type(exc).__name__)
         update = None
         error = "%s" % (str(exc)[:200] or type(exc).__name__)
         kind = type(exc).__name__
@@ -404,12 +407,11 @@ def _refresh(key, call, target):
         state["running"] = False
         fails = state.get("fails", 0)
     if update is None:
-        log.warning("azure check %s failed error=%s fails=%d ms=%d", target["check"], kind, fails, ms)
+        log.warning("azure check failed error=%s fails=%d ms=%d", kind, fails, ms)
     elif "throttled" in update:
-        log.warning("azure check %s throttled ms=%d", target["check"], ms)
+        log.warning("azure check throttled ms=%d", ms)
     else:
-        log.info("azure check %s ok commands=%d holds=%s ms=%d", target["check"],
-                 len(target["az"]), result["holds"], ms)
+        log.info("azure check ok commands=%d holds=%s ms=%d", len(target["az"]), result["holds"], ms)
 
 
 def _pred_text(predicate):

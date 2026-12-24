@@ -1,14 +1,14 @@
 """What a watch sees right now: one read of its source, shown to the caller and never saved as its cursor."""
 
+import logging
 import concurrent.futures
 import json
 import threading
 import time
 
-from watchwire_mcp import config
 from watchwire_mcp.digest import mask, mask_all
 
-log = config.get_logger("reading")
+log = logging.getLogger(__name__)
 
 WAIT_SECONDS = 8      # a slower read answers "still reading" and is there for the next look
 REUSE_SECONDS = 60    # a second look inside this time gets the same answer, so looking is no faster than polling
@@ -94,7 +94,8 @@ def look(source, target, clock=time.time, wait=WAIT_SECONDS):
         at, read = _HELD[key]
     try:
         found = read.result(timeout=wait)
-    except concurrent.futures.TimeoutError:
+    except concurrent.futures.TimeoutError as exc:
+        log.debug("%s failed %s", "look", type(exc).__name__)
         found = {"pending": True} if not read.done() else {"error": "TimeoutError"}
     except Exception as exc:
         log.warning("reading failed: source=%s error=%s", source, type(exc).__name__)

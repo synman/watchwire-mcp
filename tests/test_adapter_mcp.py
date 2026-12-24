@@ -265,8 +265,9 @@ def test_runs_log_the_outcome_without_the_answer_or_the_error_text(caplog):
     clock = Clock()
     run(Server(rows(["secret-200"]), RuntimeError("private detail")), target(), clock, 2)
     text = caplog.text
-    assert "mcp call metrics-mcp/error_rate ok holds=" in text
-    assert "mcp call metrics-mcp/error_rate failed error=RuntimeError fails=1" in text
+    assert "mcp call ok holds=" in text
+    assert "metrics-mcp" not in text
+    assert "mcp call failed error=RuntimeError fails=1" in text
     assert "secret-200" not in text and "private detail" not in text
 
 

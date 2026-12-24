@@ -1,5 +1,6 @@
 """Which watch sources this instance can serve. Stdlib only; a source that cannot be served is refused at watch_add."""
 
+import logging
 import importlib
 import json
 import shutil
@@ -7,6 +8,8 @@ import subprocess
 import urllib.request
 
 from watchwire_mcp import config
+
+log = logging.getLogger(__name__)
 
 PROBE_TIMEOUT = 5
 # chat has no adapter module; poller.py reads it through this mount.
@@ -84,7 +87,8 @@ def _github_reason():
         return "gh is not on PATH"
     try:
         done = subprocess.run(["gh", "auth", "token"], capture_output=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.debug("%s failed %s", "_github_reason", type(exc).__name__)
         return "gh has no token"
     return None if done.returncode == 0 else "gh has no token"
 
@@ -106,5 +110,6 @@ def _answers(url):
                                      headers=headers, method="POST")
         with _opener().open(req, timeout=PROBE_TIMEOUT) as resp:
             return 200 <= resp.status < 300
-    except Exception:
+    except Exception as exc:
+        log.debug("%s failed %s", "_answers", type(exc).__name__)
         return False

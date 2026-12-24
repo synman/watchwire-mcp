@@ -179,6 +179,14 @@ To reach a real session, replace the example receiver with something that hands 
 
 All 19, with every key they take: [reference](docs/reference.md#sources).
 
+## Logging
+
+Every line goes to stderr with its time, level, logger and pid. `WATCHWIRE_LOG_LEVEL` sets the start level: `DEBUG`, `INFO` (the default) or `WARNING`. `ERROR`, `CRITICAL` and any other name stop the server at start with `ValueError: WATCHWIRE_LOG_LEVEL names an unknown logging level: 'ERROR'` (the name quoted). The pusher has its own two settings, `WATCHWIRE_PUSH_LOG_LEVEL` and `WATCHWIRE_PUSH_LOG_SWITCH`.
+
+Change the log level on a running server. Write `DEBUG` into the switch file, `WATCHWIRE_LOG_SWITCH` or by default `~/.config/log-switch/watchwire-mcp`: `echo DEBUG > ~/.config/log-switch/watchwire-mcp`. The server reads the file on each tool call and each poller tick, so no restart is needed. Remove the file to go back to the start level: `rm ~/.config/log-switch/watchwire-mcp`. A raised level ends 60 minutes after the file was written, unless the file sets `until=` with a time. `ERROR` is refused: a warning or an error always shows, and the switch logs each change and each refused line.
+
+What bounds the log. Under systemd, the unit appends stderr to `watchwire-mcp.log` in the state folder, and `deploy/rotate_log.py`, run hourly by `watchwire-logrotate.timer`, bounds it: a log at 10 MiB is rotated, 5 rotated files are kept, compressed, and a rotated file older than 14 days is deleted. The size is checked when the timer runs, so the log can pass 10 MiB between runs. In the container example, `deploy/compose.example.yaml` caps the container's log by size and kept count: 10 MiB per file, 5 files, compressed. The json-file driver has no age limit, so the total size is the bound there.
+
 ## Documentation
 
 | Read | To |

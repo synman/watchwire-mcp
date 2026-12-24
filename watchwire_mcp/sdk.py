@@ -7,9 +7,10 @@ import functools
 import inspect
 import logging
 import os
-import sys
 
 import mcp as _sdk_package
+
+log = logging.getLogger(__name__)
 
 try:
     from mcp.server.mcpserver import MCPServer as _Server
@@ -34,6 +35,7 @@ def skills_extension():
     try:
         from mcp.extensions.skills.server import Skills
     except ImportError as exc:
+        log.debug("%s skipped %s", "skills_extension", type(exc).__name__)
         return None, str(exc) or type(exc).__name__
     return Skills, None
 
@@ -93,7 +95,7 @@ def make_server(name, instructions, version, skills_dir):
     """
     skills, why = skills_extension()
     if skills is None:
-        sys.stderr.write("watchwire-mcp: skills are not served: %s\n" % why)
+        logging.getLogger("watchwire_mcp.sdk").warning("skills are not served: %s", why)
     _withhold_sdk_text_everywhere()
     if SDK_MAJOR == 2:
         logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)

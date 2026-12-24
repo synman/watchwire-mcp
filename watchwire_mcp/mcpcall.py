@@ -1,8 +1,11 @@
 """Minimal streamable-HTTP MCP client: one read-only tools/call. No secret printed."""
+import logging
 import json, os, ssl, sys, threading, urllib.request
 
 from watchwire_mcp.config import env, isaac_root, mcp_bearers, mcp_url, secret
 from watchwire_mcp.wake import _NoRedirect
+
+log = logging.getLogger(__name__)
 
 CA = os.path.join(os.path.expanduser("~"), ".certs", "macos_bundle.pem")
 CTX = ssl.create_default_context(cafile=CA) if os.path.exists(CA) else ssl.create_default_context()
@@ -90,7 +93,8 @@ class Client:
         txt = "".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
         try:
             out = json.loads(txt)
-        except Exception:
+        except Exception as exc:
+            log.debug("%s skipped %s", "call", type(exc).__name__)
             out = txt
         # FastMCP sends a list as one text block per item, so the joined text parses for one item only.
         # The whole list is in structuredContent, under its own wrapper key. When the text parses to that
@@ -102,7 +106,8 @@ class Client:
         if isinstance(out, dict) and isinstance(out.get("result"), str):
             try:
                 return json.loads(out["result"])
-            except Exception:
+            except Exception as exc:
+                log.debug("%s skipped %s", "call", type(exc).__name__)
                 return out
         return out
 

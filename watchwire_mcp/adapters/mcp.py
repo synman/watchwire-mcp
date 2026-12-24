@@ -9,6 +9,7 @@ run keeps the last good answer and is never read as a change; three failed runs 
 reported once. A 429 stops the watch and is never retried.
 """
 
+import logging
 import hashlib
 import json
 import re
@@ -19,7 +20,7 @@ from watchwire_mcp import config
 from watchwire_mcp.adapters import azure
 from watchwire_mcp.engine import HTTP_429_TEXT
 
-log = config.get_logger("adapters.mcp")
+log = logging.getLogger(__name__)
 
 SOURCE = "mcp"
 MOUNT = None
@@ -272,8 +273,10 @@ def _refresh(key, call, target):
                           evaluate(_answer(target, value), target["predicate"])))
         update = {"result": result, "fails": 0, "error": None}
     except Throttled as exc:
+        log.debug("%s failed %s", "_refresh", type(exc).__name__)
         update = {"throttled": str(exc)}
     except Exception as exc:
+        log.debug("%s failed %s", "_refresh", type(exc).__name__)
         update = None
         error = str(exc)[:200] or type(exc).__name__
         kind = type(exc).__name__
@@ -288,11 +291,11 @@ def _refresh(key, call, target):
         state["running"] = False
         fails = state.get("fails", 0)
     if update is None:
-        log.warning("mcp call %s failed error=%s fails=%d ms=%d", _name(target), kind, fails, ms)
+        log.warning("mcp call failed error=%s fails=%d ms=%d", kind, fails, ms)
     elif "throttled" in update:
-        log.warning("mcp call %s throttled ms=%d", _name(target), ms)
+        log.warning("mcp call throttled ms=%d", ms)
     else:
-        log.info("mcp call %s ok holds=%s ms=%d", _name(target), result["holds"], ms)
+        log.info("mcp call ok holds=%s ms=%d", result["holds"], ms)
 
 
 def _pred_text(predicate):

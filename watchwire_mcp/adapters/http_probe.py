@@ -5,6 +5,7 @@ exception, so the engine's three-failure stop never fires for it. Stdlib only; t
 follows a redirect, and the basic auth value never reaches an exception text or a log line.
 """
 
+import logging
 import base64
 import http.client
 import json
@@ -16,6 +17,8 @@ import urllib.request
 from watchwire_mcp import config
 from watchwire_mcp.checks import bounded_search, regex_too_complex
 from watchwire_mcp.mcpcall import CTX
+
+log = logging.getLogger(__name__)
 
 SOURCE = "http_probe"
 MOUNT = None
@@ -78,7 +81,8 @@ def _basic_auth_allowed(url):
 def _regex(text):
     try:
         return re.compile(text)
-    except (re.error, TypeError):
+    except (re.error, TypeError) as exc:
+        log.debug("%s skipped %s", "_regex", type(exc).__name__)
         return None
 
 
@@ -151,7 +155,8 @@ def extract(body, target):
     if path is not None:
         try:
             node = json.loads(body)
-        except ValueError:
+        except ValueError as exc:
+            log.debug("%s skipped %s", "extract", type(exc).__name__)
             return None
         for seg in path.split("."):
             if isinstance(node, list):
@@ -190,7 +195,8 @@ def holds(value, when):
     if op in ("lt", "gt"):
         try:
             left, right = float(value), float(want)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            log.debug("%s skipped %s", "holds", type(exc).__name__)
             return False
         return left < right if op == "lt" else left > right
     return bounded_search(want, str(value))[0]
@@ -203,7 +209,8 @@ def snapshot(call, target):
     pred = "%s %s" % (when["op"], _normal(when["value"]))
     try:
         answer = call("get", {"url": url, "auth": target.get("auth")})
-    except Unreachable:
+    except Unreachable as exc:
+        log.debug("%s failed %s", "snapshot", type(exc).__name__)
         return {"ref": url, "reachable": False, "holds": None, "value": None, "pred": pred,
                 "closed": False}
     value = extract(answer["body"], target)

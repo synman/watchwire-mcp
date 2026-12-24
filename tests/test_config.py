@@ -399,29 +399,30 @@ def test_main_loads_secret_files_before_taking_secrets(monkeypatch):
     assert calls == ["setup_logging", "load_secret_files", "take_secrets"]
 
 
-def test_debug_level_never_opens_the_libraries_that_log_bodies(monkeypatch):
-    loggers = [logging.getLogger(name) for name in config.CHATTY_LIBRARIES]
-    before = [logger.level for logger in loggers]
-    try:
-        config.quiet_libraries(logging.DEBUG)
-        assert config.CHATTY_LIBRARIES == ("mcp", "sse_starlette")
-        assert logging.getLogger("sse_starlette.sse").getEffectiveLevel() == logging.INFO
-        assert logging.getLogger("mcp.server.streamable_http").getEffectiveLevel() == logging.INFO
-        config.quiet_libraries(logging.ERROR)
-        assert logging.getLogger("mcp.client").getEffectiveLevel() == logging.ERROR
-    finally:
-        for logger, level in zip(loggers, before):
-            logger.setLevel(level)
+def test_debug_level_never_opens_the_libraries_that_log_bodies(monkeypatch, tmp_path):
+    """At DEBUG the product's own logger moves and the SDK and stream libraries stay at the root's WARNING."""
+    from watchwire_mcp import log_switch
 
-
-def test_setup_logging_holds_the_libraries_at_the_level_it_read(monkeypatch):
-    seen = []
+    switch_file = tmp_path / "switch"
+    switch_file.write_text("DEBUG\n", encoding="utf-8")
     monkeypatch.setattr(config, "_configured", False)
-    monkeypatch.setenv("WATCHWIRE_LOG_LEVEL", "debug")
+    monkeypatch.setattr(config, "_switch", None)
     monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
-    monkeypatch.setattr(config, "quiet_libraries", seen.append)
+    config.setup_logging(log_switch.Switch("WATCHWIRE", path=switch_file, interval=0, package="watchwire_mcp"))
+    assert logging.getLogger("watchwire_mcp.server").getEffectiveLevel() == logging.DEBUG
+    assert logging.getLogger("sse_starlette.sse").getEffectiveLevel() == logging.WARNING
+    assert logging.getLogger("mcp.server.streamable_http").getEffectiveLevel() == logging.WARNING
+
+
+def test_setup_logging_takes_the_start_level_from_the_setting(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "_configured", False)
+    monkeypatch.setattr(config, "_switch", None)
+    monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
+    monkeypatch.setenv("WATCHWIRE_LOG_LEVEL", "debug")
+    monkeypatch.setenv("WATCHWIRE_LOG_SWITCH", str(tmp_path / "switch"))
     config.setup_logging()
-    assert seen == [logging.DEBUG]
+    assert logging.getLogger("watchwire_mcp").level == logging.DEBUG
+    assert logging.getLogger().level == logging.WARNING
 
 
 

@@ -555,7 +555,7 @@ def test_a_good_run_logs_one_info_line_without_the_answer(caplog):
     azure.snapshot(lambda tool, args: ["answer-text-never-logged"], tgt, start=inline)
     records = [r for r in caplog.records if r.name == LOGGER]
     assert [r.levelno for r in records] == [logging.INFO]
-    assert re.fullmatch(r"azure check %s ok commands=2 holds=True ms=\d+" % tgt["check"],
+    assert re.fullmatch(r"azure check ok commands=2 holds=True ms=\d+",
                         records[0].getMessage())
     assert "answer-text-never-logged" not in caplog.text
 
@@ -574,8 +574,8 @@ def test_a_failed_run_logs_one_warning_with_the_kind_and_never_the_error_text(ca
     records = [r for r in caplog.records if r.name == LOGGER]
     assert [r.levelno for r in records] == [logging.WARNING, logging.WARNING]
     assert [re.sub(r"ms=\d+", "ms=N", r.getMessage()) for r in records] == [
-        "azure check %s failed error=RuntimeError fails=1 ms=N" % tgt["check"],
-        "azure check %s failed error=RuntimeError fails=2 ms=N" % tgt["check"]]
+        "azure check failed error=RuntimeError fails=1 ms=N",
+        "azure check failed error=RuntimeError fails=2 ms=N"]
     assert "stderr-text-never-logged" not in caplog.text
 
 
@@ -589,7 +589,7 @@ def test_a_throttled_run_logs_one_warning_without_the_error_text(caplog):
     azure.snapshot(call, tgt, start=inline)
     records = [r for r in caplog.records if r.name == LOGGER]
     assert [r.levelno for r in records] == [logging.WARNING]
-    assert re.fullmatch(r"azure check %s throttled ms=\d+" % tgt["check"], records[0].getMessage())
+    assert re.fullmatch(r"azure check throttled ms=\d+", records[0].getMessage())
     assert "throttle-text-never-logged" not in caplog.text
 
 
