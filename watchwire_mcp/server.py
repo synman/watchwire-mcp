@@ -242,6 +242,7 @@ TOKENLESS_BODY_SECONDS = 30.0
 TOKENLESS_MAX_HELD = 8 * 1024 * 1024
 BODY_TOO_LARGE = 413
 TOO_MUCH_HELD = 503
+TOKENLESS_RETRY_SECONDS = 5  # the Retry-After a 503 carries
 
 
 class AdminTokenGate:
@@ -314,23 +315,47 @@ class AdminTokenGate:
             self.tokenless_held -= held[0]
 
     async def _pass_capped(self, app, scope, receive, send):
-        """Pass a request with no valid bearer on any other path or method, letting the app read at most
-        TOKENLESS_MAX_BODY bytes of it. Past that the app is told the client went away."""
-        taken = 0
+        """Pass a request with no valid bearer on any other path or method, under the same three bounds:
+        at most TOKENLESS_MAX_BODY bytes of body, TOKENLESS_BODY_SECONDS to send it, and its bytes added
+        to the shared count until it ends. Past any bound the app is told the client went away."""
+        taken = held = 0
+        whole = stopped = False
+        deadline = time.monotonic() + TOKENLESS_BODY_SECONDS
+        gone = {"type": "http.disconnect"}
+
+        def cut(why):
+            nonlocal stopped
+            stopped = True
+            log.warning("tokenless body cut off path_is_mcp=false why=%s", why)
+            return gone
 
         async def counted():
-            nonlocal taken
+            nonlocal taken, held, whole
+            if stopped:
+                return gone
+            if whole:
+                return await receive()
+            try:
+                message = await asyncio.wait_for(receive(), max(deadline - time.monotonic(), 0))
+            except asyncio.TimeoutError:
+                return cut("slow")
+            if message["type"] != "http.request":
+                return message
+            size = len(message.get("body", b""))
+            taken += size
             if taken > TOKENLESS_MAX_BODY:
-                return {"type": "http.disconnect"}
-            message = await receive()
-            if message["type"] == "http.request":
-                taken += len(message.get("body", b""))
-                if taken > TOKENLESS_MAX_BODY:
-                    log.warning("tokenless body cut off path_is_mcp=false")
-                    return {"type": "http.disconnect"}
+                return cut("size")
+            if self.tokenless_held + size > TOKENLESS_MAX_HELD:
+                return cut("held")
+            self.tokenless_held += size
+            held += size
+            whole = not message.get("more_body", False)
             return message
 
-        await app(scope, counted, send)
+        try:
+            await app(scope, counted, send)
+        finally:
+            self.tokenless_held -= held
 
     async def _answer_or_pass(self, app, scope, receive, send, held):
         """Answer a tools/call that has no valid bearer with HTTP 403, and pass anything else on.
@@ -361,7 +386,8 @@ class AdminTokenGate:
             return
         if body == TOO_MUCH_HELD:
             log.warning("tokenless body refused status=503")
-            await Response("Too many requests without a bearer", status_code=503)(scope, receive, send)
+            again = {"Retry-After": str(TOKENLESS_RETRY_SECONDS)}
+            await Response("Too many requests without a bearer", status_code=503, headers=again)(scope, receive, send)
             return
         call = self._tool_call(body)
         if call is not None:
@@ -443,7 +469,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.2", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.3", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})

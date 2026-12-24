@@ -91,7 +91,7 @@ def test_a_client_that_goes_away_gets_no_answer():
 @pytest.mark.parametrize("name", ["TOKENLESS_MAX_BODY", "TOKENLESS_BODY_SECONDS"])
 def test_the_limits_are_the_documented_values(name):
     assert getattr(server, name) == {"TOKENLESS_MAX_BODY": 1048576, "TOKENLESS_BODY_SECONDS": 30.0}[name]
-    assert server.TOKENLESS_MAX_HELD == 8388608 and server.TOO_MUCH_HELD == 503
+    assert server.TOKENLESS_MAX_HELD == 8388608 and server.TOO_MUCH_HELD == 503 and server.TOKENLESS_RETRY_SECONDS == 5
 
 
 def test_the_shared_count_refuses_a_body_once_all_together_pass_the_limit(monkeypatch):
@@ -126,13 +126,14 @@ def test_the_shared_count_refuses_a_body_once_all_together_pass_the_limit(monkey
         seen["held while the first waits"] = gate.tokenless_held
         await gate._refuse_or_pass(app, scope(), second_receive, send)
         seen["status"] = [m["status"] for m in sent if m["type"] == "http.response.start"]
+        seen["retry"] = [dict(m["headers"]).get(b"retry-after") for m in sent if m["type"] == "http.response.start"]
         seen["held after the refusal"] = gate.tokenless_held
         release.set()
         await first
         seen["held at the end"] = gate.tokenless_held
 
     asyncio.run(scenario())
-    assert seen == {"held while the first waits": 800, "status": [503], "held after the refusal": 800,
+    assert seen == {"held while the first waits": 800, "status": [503], "retry": [b"5"], "held after the refusal": 800,
                     "held at the end": 0}
 
 
@@ -192,3 +193,88 @@ def test_a_request_with_the_bearer_is_not_counted_or_cut(monkeypatch):
     wrapped = GATE.middleware(app, "/mcp")
     asyncio.run(wrapped({"type": "http", "method": "POST", "path": "/mcp", "headers": headers}, receive, send))
     assert got == [CAP * 3] and GATE.tokenless_held == 0
+
+
+def other_path(receive, gate=GATE):
+    got = []
+
+    async def app(app_scope, app_receive, app_send):
+        while True:
+            message = await app_receive()
+            got.append((message["type"], len(message.get("body", b"")), gate.tokenless_held))
+            if message["type"] == "http.disconnect" or not message.get("more_body"):
+                return
+
+    async def send(message):
+        pass
+
+    wrapped = gate.middleware(app, "/mcp")
+    asyncio.run(wrapped({"type": "http", "method": "POST", "path": "/mcp/", "headers": []}, receive, send))
+    return got
+
+
+def test_a_slow_body_on_another_path_is_cut_off_at_the_deadline(monkeypatch):
+    monkeypatch.setattr(server, "TOKENLESS_BODY_SECONDS", 0.05)
+    chunks = [b"x" * 10]
+
+    async def drip():
+        if chunks:
+            return {"type": "http.request", "body": chunks.pop(), "more_body": True}
+        await asyncio.sleep(30)
+
+    assert [(kind, size) for kind, size, _ in other_path(drip)] == [("http.request", 10), ("http.disconnect", 0)]
+
+
+def test_a_body_on_another_path_counts_in_the_shared_total_and_is_given_back(monkeypatch):
+    monkeypatch.setattr(server, "TOKENLESS_MAX_HELD", 1000)
+    gate = server.AdminTokenGate(GATE._token_hash)
+    chunks = [b"c" * 300, b"b" * 600, b"a" * 300]
+
+    async def receive():
+        return {"type": "http.request", "body": chunks.pop(), "more_body": True}
+
+    assert other_path(receive, gate) == [("http.request", 300, 300), ("http.request", 600, 900), ("http.disconnect", 0, 900)]
+    assert gate.tokenless_held == 0
+
+
+def test_a_whole_body_on_another_path_leaves_later_reads_alone(monkeypatch):
+    """Once the body is whole the deadline is over: a later read waits for the client itself."""
+    monkeypatch.setattr(server, "TOKENLESS_BODY_SECONDS", 0.05)
+    real = {"type": "http.disconnect", "from": "the client"}
+    seen = []
+
+    async def app(app_scope, app_receive, app_send):
+        seen.append(await app_receive())
+        seen.append(await app_receive())
+
+    async def receive():
+        if not seen:
+            return {"type": "http.request", "body": b"ok", "more_body": False}
+        await asyncio.sleep(0.2)
+        return real
+
+    async def send(message):
+        pass
+
+    asyncio.run(GATE.middleware(app, "/mcp")({"type": "http", "method": "POST", "path": "/mcp/", "headers": []}, receive, send))
+    assert seen[1] is real and GATE.tokenless_held == 0
+
+
+def test_after_a_cut_on_another_path_nothing_more_is_read(monkeypatch):
+    monkeypatch.setattr(server, "TOKENLESS_MAX_HELD", 1000)
+    gate = server.AdminTokenGate(GATE._token_hash)
+    chunks = [b"z" * 10] * 5 + [b"y" * 990, b"x" * 500]
+    kinds = []
+
+    async def app(app_scope, app_receive, app_send):
+        for _ in range(4):
+            kinds.append((await app_receive())["type"])
+
+    async def receive():
+        return {"type": "http.request", "body": chunks.pop(), "more_body": True}
+
+    async def send(message):
+        pass
+
+    asyncio.run(gate.middleware(app, "/mcp")({"type": "http", "method": "POST", "path": "/mcp/", "headers": []}, receive, send))
+    assert kinds == ["http.request"] + ["http.disconnect"] * 3 and len(chunks) == 5

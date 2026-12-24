@@ -32,7 +32,7 @@ An instance lists and accepts only the sources it can serve: `process` and `time
 
 Every call needs the admin bearer. A tool call without it gets HTTP 403 with no `WWW-Authenticate` header (proof: `tests/test_server.py::test_socket_refuses_tokenless_and_serves_bearer`).
 
-A request with no valid bearer may send at most 1 MiB, and its body must be whole within 30 seconds. Past the size it gets HTTP 413, and a stated length over the limit is refused before a byte is read. All such bodies together may hold at most 8 MiB at one moment, over every connection, and a request past that gets HTTP 503. On any other path or method a request with no valid bearer is cut off after 1 MiB. Past the time it gets HTTP 408 and the connection is closed (proof: `tests/test_gate_body.py`; the values are `TOKENLESS_MAX_BODY`, `TOKENLESS_MAX_HELD` and `TOKENLESS_BODY_SECONDS` in `watchwire_mcp/server.py`).
+A request with no valid bearer may send at most 1 MiB, and its body must be whole within 30 seconds. Past the size it gets HTTP 413, and a stated length over the limit is refused before a byte is read. All such bodies together may hold at most 8 MiB at one moment, over every connection, and a request past that gets HTTP 503 with `Retry-After: 5`. On any other path or method a request with no valid bearer is under the same three bounds: it is cut off after 1 MiB, after 30 seconds of sending, or when the shared 8 MiB is full. Past the time it gets HTTP 408 and the connection is closed (proof: `tests/test_gate_body.py`; the values are `TOKENLESS_MAX_BODY`, `TOKENLESS_MAX_HELD` and `TOKENLESS_BODY_SECONDS` in `watchwire_mcp/server.py`).
 
 ## Sources
 
