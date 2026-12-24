@@ -1500,25 +1500,42 @@ def test_slow_probe_thread_does_not_hold_up_the_http_app(store, monkeypatch):
     from watchwire_mcp.adapters import http_probe
 
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", WATCH_HOST)
-    # This pattern never ends, so the worker waits the whole limit. 3 s outlasts the request it must not hold up.
+    # This pattern never ends, so its child outlasts any request. The test ends the child, not the clock.
     from watchwire_mcp import checks
 
-    monkeypatch.setattr(checks, "REGEX_TIMEOUT", 3.0)
+    monkeypatch.setattr(checks, "REGEX_TIMEOUT", 60.0)
+    searches = []
+
+    class Kept(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            searches.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Kept)
     app = server.build_http_app(server.build_server(store), server.AdminTokenGate(TOKEN_HASH),
                                 None)
-    worker = threading.Thread(target=http_probe.extract,
+    worker = threading.Thread(target=http_probe.extract, daemon=True,
                               args=("a" * 40 + "!", {"pattern": "(a|a)*$"}))
     headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream"}
     with TestClient(app, base_url="http://" + WATCH_HOST) as client:
         worker.start()
-        started = time.monotonic()
-        response = client.post("/mcp", json=PROBE_INIT, headers=headers)
-        elapsed = time.monotonic() - started
-        alive = worker.is_alive()
+        deadline = time.monotonic() + 30
+        while not searches and time.monotonic() < deadline:
+            time.sleep(0.01)
+        try:
+            started = time.monotonic()
+            response = client.post("/mcp", json=PROBE_INIT, headers=headers)
+            elapsed = time.monotonic() - started
+            alive = worker.is_alive()
+        finally:
+            for search in searches:
+                search.kill()
+    assert len(searches) == 1
     assert response.status_code == 200
     assert elapsed < 0.5
     assert alive
-    worker.join()
+    worker.join(30)
+    assert not worker.is_alive()
 
 
 @pytest.mark.real_availability

@@ -495,9 +495,18 @@ class BoundedChatRegexTests(unittest.TestCase):
 
     def test_match_that_backtracks_is_cut_off_and_the_next_message_still_wakes(self):
         client = FakeClient({"messages": [msg(1, self.TEXT), msg(2, "aa")]})
+        # 0.5 s proves the cut-off. The search that must succeed gets 30 s, so a busy host cannot cut that one off.
+        limits = []
+
+        def search(pattern, text):
+            limits.append(0.5 if self.TEXT in text else 30)
+            return checks.bounded_search(pattern, text, limits[-1])
+
         started = time.monotonic()
-        lines = watch.poll_once(client, self.chat(match=self.BAD), gap=0)
+        with mock.patch.object(watch, "bounded_search", search):
+            lines = watch.poll_once(client, self.chat(match=self.BAD), gap=0)
         self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(limits, [0.5, 30])
         self.assertEqual([l for l in lines if l.startswith("NEW ")],
                          ["NEW c id=2 ts=t type=RichText/Html from=s :: aa"])
 
