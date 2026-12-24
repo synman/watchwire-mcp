@@ -49,11 +49,12 @@ Each check has a `name` and a `kind`, plus the fields below. A name is 1 to 64 l
 - `heartbeat_file`, fields `path` and `max_age`: true while the file is at most `max_age` seconds old.
 - `log_match`, fields `path` and `regex`: true while the last 64 KiB of the file match the regex. A regex may hold at most 256 characters, no backreference and no repeat inside a repeat.
 - `changed`, field `path`: true while the matched files stay as they were. The first run sets the baseline.
-- `probe`, field `probe`: names a probe in the node's pusher config. An unhealthy probe and a failed read both show false. On a down wake, run the probe by hand first.
+- `probe`, field `probe`: names a probe in the node's pusher config. Exit 1 shows false. Exit 2 means the probe could not read its state, and the check is unread. On a down wake, run the probe by hand first.
 - `json_above`, fields `path`, `key` and `value`, optional `where`: true while a key in the newest usable JSON file is above `value`. `where` takes 1 to 5 pairs.
 - `json_value`, fields `path`, `select` and `op`, optional `value`: true while one value picked from a JSON file is `above`, `below`, `equals` or `differs` from `value`, or is `present` or `absent`.
+- Unread, for `tmux_session`, `process` and `probe`: a check that could not be read keeps its last value. It shows false only after 5 unread cycles in a row, so a busy node that cannot list its processes for a minute wakes nobody.
 
-Trap: `json_above` never wakes for a value it cannot read. A missing file, key, null or non-number reads false. Add a `heartbeat_file` check on the same path to catch a missing file.
+Trap: `json_above` never wakes for a value it cannot read. A missing file, key, null or non-number reads false, like a value under the limit. Where the path is one plain file, add a `heartbeat_file` check on it to catch a file that stops being written. A wildcard path, or one under test-timings, cannot take one.
 
 Paths start with `~/` and hold no `..` segment. `changed` and `json_above` paths hold no `**`, and at most 2 wildcard parts. Secret folders such as `.ssh`, and key or credential files the service knows by name, are refused. The list is not complete, so never point a check at a file that holds a secret. `heartbeat_file` and `log_match` read one literal path: a wildcard there never matches.
 
@@ -76,7 +77,7 @@ Preview with `watch_add` and no `confirmed`, then add with `confirmed` true. `wa
 - `match` is a case-insensitive regex. A post must hold it to wake you.
 - `text_chars` sets how much of a post a wake shows. The default is 140, and the maximum is 4000. A longer post ends with "[cut: N more characters]". Read the full post before you act.
 - `skip_openings` is a list of up to 20 plain strings, each 64 characters or fewer. A post that opens with one of them wakes nobody. Matching is case-sensitive, and it is not a pattern.
-- `agent_posts` is false by default. Other agents' posts are then passed over. Agent posts open with a robot emoji, a hyphenated tag such as `[helper-bot]`, or a tag the instance sets.
+- `agent_posts` is false by default. Other agents' posts are then passed over. Agent posts open with a robot emoji, a hyphenated lower-case tag such as `[helper-bot]`, or a tag the instance sets.
 - If you post in the chat you watch, name your own tag in `skip_openings`. A tag without a hyphen is not caught otherwise.
 - The service does not know which posts are yours. Your own post wakes you unless `skip_openings` or the agent rule passes it over.
 - The same text in one chat within 30 minutes wakes once. Text under 6 characters always wakes.

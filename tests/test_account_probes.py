@@ -47,7 +47,8 @@ class FakeCswap:
         reply = self.replies[tuple(argv[1:])]
         if isinstance(reply, BaseException):
             raise reply
-        return subprocess.CompletedProcess(argv, *reply, "")
+        code, out, *err = reply
+        return subprocess.CompletedProcess(argv, code, out, "".join(err))
 
 
 def listing(*accounts, active=1, schema=1):
@@ -93,6 +94,7 @@ READY_PAIR = [acct(1), acct(2)]
     pytest.param(READY_PAIR, "2", '{"since": 300}', 1, {"since": 300}, id="past-window-kept"),
     pytest.param(READY_PAIR, "9", '{"since": 300}', 2, {"since": 300}, id="missing-untouched"),
     pytest.param([acct(1), acct(2, age=9999)], "2", '{"since": 300}', 2, {"since": 300}, id="stale-untouched"),
+    pytest.param([acct(1, age=9999), acct(2)], "1", '{"since": 300}', 0, None, id="active-and-stale-clears"),
     pytest.param([acct(1), acct(2, disabled=True)], "2", '{"since": 300}', 0, None, id="disabled-clears"),
     pytest.param([acct(1), acct(2, disabled=True, age=9999)], "2", '{"since": 300}', 0, None,
                  id="disabled-and-stale-clears"),
@@ -197,12 +199,21 @@ def test_ready_does_not_ask_which_account_is_active(capsys):
     ((acct(1, disabled=True), acct(2)), {}, 0),
     ((acct(1, usage=SPENT), acct(2, age=9999), acct(3, disabled=True)), {}, 2),
     ((acct(1, usage={"fiveHour": {"pct": 85.0}}, threshold=80),), {}, 1),
+    ((acct(1, usage=scoped_usage(60.0)),), {"model": "fable", "weekly": "50"}, 1),
+    ((acct(1, usage=scoped_usage(95.0)),), {"model": "fable", "weekly": "97"}, 0),
+    ((acct(1, usage=scoped_usage(99.0)),), {"model": "other,fable"}, 1),
+    ((acct(1, usage=scoped_usage(99.0)),), {"model": " other , FABLE "}, 1),
+    ((acct(1, age=1800),), {}, 0),
+    ((acct(1, age=1801),), {}, 2),
 ], ids=["one-ready", "all-spent", "stale-none-ready", "no-five-hour-row", "equal-to-line",
         "weekly-line-judges", "weekly-line-clears", "none-weekly-uses-five-hour", "none-weekly-clears",
         "model-none-ignores-scoped", "model-all-counts-scoped", "model-name-counts-scoped",
         "model-other-ignores-scoped", "scoped-equal-to-weekly-not-ready", "status-not-ok-not-ready",
         "only-room-is-disabled", "stale-disabled-is-not-a-failed-read", "every-account-disabled",
-        "enabled-one-ready", "stale-enabled-still-a-failed-read", "own-line-judges"])
+        "enabled-one-ready", "stale-enabled-still-a-failed-read", "own-line-judges",
+        "scoped-over-the-weekly-line-under-the-5-hour-line", "scoped-under-the-weekly-line-over-the-5-hour-line",
+        "models-split-on-commas", "models-trimmed-and-case-folded", "fresh-at-the-default-age",
+        "stale-past-the-default-age"])
 def test_capacity(capsys, accounts, kwargs, code):
     got, _ = probe(capsys, cswap(*accounts, **kwargs), "capacity")
     assert got == code
@@ -317,6 +328,7 @@ BROKEN = {"not-json": "garbage", "a-list": [], "at-not-a-number": dict(WHOLE, at
           "accounts-not-a-list": dict(WHOLE, accounts={}), "a-setting-missing": dict(WHOLE, settings={"model": "all"}),
           "settings-not-an-object": dict(WHOLE, settings=[]), "settings-a-number": dict(WHOLE, settings=5),
           "at-text": dict(WHOLE, at="soon"),
+          "no-accounts": dict(WHOLE, accounts=[]),
           "no-active": {key: value for key, value in WHOLE.items() if key != "active"}}
 
 
@@ -444,9 +456,12 @@ def test_max_age_decides_freshness(capsys, max_age, code):
     ([acct(1), acct(2, login="2026-12-28T00:00:00Z", disabled=True)], 0),
     ([acct(1), acct(2, login="next tuesday", disabled=True)], 0),
     ([acct(1), acct(2, status="stale", disabled=False)], 1),
+    ([acct(1, status="stale"), acct(2, login="next tuesday")], 2),
+    ([acct(1, login="2026-12-28T00:00:00Z"), acct(2, login="next tuesday")], 2),
 ], ids=["all-fine", "status-not-ok", "login-inside-window", "login-unparseable", "no-login-passes",
         "disabled-status-not-judged", "disabled-login-not-judged", "disabled-login-not-parsed",
-        "disabled-false-is-judged"])
+        "disabled-false-is-judged", "unreadable-login-after-a-bad-status",
+        "unreadable-login-after-a-near-login"])
 def test_healthy(capsys, accounts, code):
     got, _ = probe(capsys, cswap(*accounts), "healthy", "7", now=NOW_DATE)
     assert got == code
@@ -480,6 +495,13 @@ READ_FAILURES = [
     pytest.param((0, BOOL_PCT), id="bool-pct"),
     pytest.param((0, listing(acct(1, disabled="yes"))), id="disabled-not-a-bool"),
     pytest.param((0, listing(acct(1, threshold="80"))), id="own-line-not-a-number"),
+    pytest.param((0, listing(acct(1, usage={"fiveHour": {"pct": 10.0}, "scoped": [{"name": "Fable", "pct": "high"}]}))),
+                 id="scoped-pct-not-a-number"),
+    pytest.param((0, listing(acct(1, usage={"fiveHour": {"pct": 10.0}, "scoped": [{"name": "Fable"}]}))),
+                 id="scoped-row-without-pct"),
+    pytest.param((0, listing(acct(1, usage={"fiveHour": {"pct": 10.0}, "scoped": ["Fable"]}))),
+                 id="scoped-row-not-an-object"),
+    pytest.param((0, listing()), id="no-accounts"),
 ]
 
 
@@ -487,6 +509,20 @@ READ_FAILURES = [
 def test_read_failures_exit_two(capsys, reply):
     code, out = probe(capsys, cswap(list_reply=reply), "capacity")
     assert code == 2 and out.startswith("read failed")
+
+
+@pytest.mark.parametrize("argv", [["capacity"], ["healthy", "7"], ["on-account", "1"], ["ready", "1"], ["will-last"],
+                                  ["return-on-time", "1", "5", "PATH"]])
+def test_an_empty_account_list_is_a_failed_read_for_every_verb(capsys, tmp_path, argv):
+    args = [str(tmp_path / "stamp.json") if arg == "PATH" else arg for arg in argv]
+    code, out = probe(capsys, cswap(), *args, now=NOW_DATE)
+    assert (code, out) == (2, "read failed: no accounts listed\n")
+
+
+def test_a_failed_cswap_call_says_its_exit_code_and_nothing_cswap_printed(capsys):
+    reply = (3, "out: test@example.com", "error: Example Org token for test@example.com")
+    code, out = probe(capsys, cswap(list_reply=reply), "capacity")
+    assert (code, out) == (2, "read failed: cswap exited 3\n")
 
 
 @pytest.mark.parametrize("argv", [

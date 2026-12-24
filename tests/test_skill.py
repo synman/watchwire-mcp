@@ -21,6 +21,8 @@ from starlette.testclient import TestClient
 
 import sdk_names
 from watchwire_mcp import checks, config, sdk, server
+from watchwire_mcp.adapters import azure as azure_source
+from watchwire_mcp.adapters import mcp as mcp_source
 from watchwire_mcp.store import EVENT_CAP, SOURCES, Store
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -183,7 +185,8 @@ def test_the_skill_is_short_and_names_no_private_fact(name):
     # The front matter is YAML, read only on mcp 2.x: a plain value with ": " or " #" in it stops that server at start.
     for line in lines[1:3]:
         value = line.split(": ", 1)[1]
-        assert ": " not in value and " #" not in value and not value.endswith(":"), line
+        assert ": " not in value and not re.search(r"\s#", value) and not value.endswith(":"), line
+        assert "\t" not in line, "YAML reads a tab before # as the start of a comment, and refuses one elsewhere"
         assert re.match(r"[A-Za-z]", value), line
     for line in lines:
         assert "/Users/" not in line and "10." not in line, line
@@ -253,3 +256,73 @@ def test_the_phrases_cut_from_the_instructions_are_said_in_the_skill():
     text = skill_text()
     assert "instead of polling the source yourself" in text
     assert "`watch_now`, which shows what a watch sees now" in text
+
+
+def json_blocks(name):
+    return re.findall(r"```json\n(.*?)```", skill_text(name), re.S)
+
+
+def test_every_json_example_in_a_skill_passes_the_code_that_reads_it(monkeypatch):
+    """A worked example is what an agent copies, so each one must pass the same validation watch_add runs."""
+    sys.path.insert(0, os.path.join(APP_DIR, "pusher"))
+    import watch_push
+    seen = []
+    for name in SKILL_NAMES:
+        for block in json_blocks(name):
+            example = json.loads(block)
+            if "server" in example:
+                monkeypatch.setattr(mcp_source, "servers", lambda: {example["server"]: "https://h.example/x"})
+                mcp_source.validate(example)
+                seen.append("mcp")
+            elif "az" in example:
+                azure_source.validate(example)
+                seen.append("azure")
+            elif "checks" in example:
+                assert set(example) <= {"node", "checks", "stale_after"}
+                checks.validate_checks(example["checks"])
+                seen.append("process")
+            else:
+                assert example and all(watch_push.valid_probe(key, argv) for key, argv in example.items()), example
+                seen.append("probes")
+    assert sorted(seen) == ["azure", "mcp", "probes", "process"]
+
+
+def test_the_interval_bounds_in_the_predicate_skill_are_the_code_values():
+    found = re.findall(r"`interval` is whole seconds from (\d+) to (\d+)\. The default is (\d+)\.",
+                       skill_text("predicate-watches"))
+    assert found == [(str(mcp_source.MIN_INTERVAL), str(mcp_source.MAX_INTERVAL), str(mcp_source.DEFAULT_INTERVAL))]
+    # The azure section says "with the same bounds as above".
+    assert (azure_source.MIN_INTERVAL, azure_source.MAX_INTERVAL, azure_source.DEFAULT_INTERVAL) == (
+        mcp_source.MIN_INTERVAL, mcp_source.MAX_INTERVAL, mcp_source.DEFAULT_INTERVAL)
+
+
+def names_in(text):
+    return set(re.findall(r"`([a-z_]+)`", text))
+
+
+def test_every_record_source_lists_its_own_target_keys():
+    """Each section's Target line names every required key of that source and no optional key it lacks."""
+    sections = re.split(r"^## ", skill_text("record-watches"), flags=re.M)[1:]
+    checked = []
+    for section in sections:
+        source = section.split("\n", 1)[0].strip()
+        if source not in server.SOURCE_FIELDS:
+            continue
+        required, optional = server.SOURCE_FIELDS[source]
+        lines = [line for line in section.splitlines() if line.startswith("- Target: ")]
+        assert len(lines) == 1, source
+        assert set(required) <= names_in(lines[0]), (source, lines[0])
+        named_optional = set(re.findall(r"Optional `([a-z_]+)`", lines[0]))
+        assert named_optional <= set(optional), (source, lines[0])
+        assert names_in(lines[0].split(".")[0]) <= set(required) | set(optional), (source, lines[0])
+        checked.append(source)
+    assert len(checked) == 13
+
+
+@pytest.mark.parametrize("source", ["mcp", "azure"])
+def test_the_predicate_skill_lists_the_target_keys_of_mcp_and_azure(source):
+    required, optional = server.SOURCE_FIELDS[source]
+    found = re.search(r"^- The target needs (.*?)\. It may hold (.*)$", skill_text("predicate-watches").split(
+        "## %s watches" % source)[1], re.M)
+    assert names_in(found.group(1)) == set(required)
+    assert names_in(found.group(2)) == set(optional)

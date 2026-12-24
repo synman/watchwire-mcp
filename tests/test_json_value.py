@@ -55,6 +55,12 @@ def with_fields(**fields):
     ({"value": True}, "value must be a number"),
     ({"value": float("nan")}, "value must be a number"),
     ({"value": float("inf")}, "value must be a number"),
+    ({"op": "below", "value": "80"}, "value must be a number"),
+    ({"op": "below", "value": True}, "value must be a number"),
+    ({"op": "below", "value": float("nan")}, "value must be a number"),
+    ({"op": "equals", "value": float("nan")}, "value must be a string, number or bool"),
+    ({"op": "equals", "value": float("inf")}, "value must be a string, number or bool"),
+    ({"op": "differs", "value": float("-inf")}, "value must be a string, number or bool"),
     ({"op": "equals", "value": [1]}, "value must be a string, number or bool"),
     ({"op": "equals", "value": ""}, "value must be a string, number or bool"),
     ({"op": "differs", "value": "x" * 201}, "value must be a string, number or bool"),
@@ -206,12 +212,13 @@ def test_the_valued_wake_line_through_snapshot_advance_and_diff():
     assert process.diff(cursor, process.snapshot(report(False), target)) == []
 
 
-def test_the_present_wake_line_names_the_select_and_op():
+@pytest.mark.parametrize("op", ["present", "absent"])
+def test_the_wake_line_of_an_op_with_no_value_names_the_select_and_op(op):
     target = {"node": "n", "checks": [{"name": "v", "kind": "json_value", "path": PATH,
-                                       "select": "usage.pct", "op": "present"}]}
+                                       "select": "usage.pct", "op": op}]}
     first = process.snapshot(report(False), target)
     second = process.snapshot(report(True), target)
-    assert process.diff(first, second) == ["Check v: usage.pct present on n"]
+    assert process.diff(first, second) == ["Check v: usage.pct %s on n" % op]
 
 
 def test_a_string_limit_is_cut_to_64_characters():
@@ -250,3 +257,11 @@ def test_mcp_parse_select_and_pick_are_the_leaf_functions():
     assert mcp.parse_select is leaf.parse_select
     assert mcp.pick is leaf.pick
     assert mcp.MAX_VALUES == leaf.MAX_VALUES
+
+
+def test_pick_stops_just_past_max_values():
+    assert leaf.MAX_VALUES == 1000
+    steps = leaf.parse_select("rows[*]")
+    assert len(leaf.pick({"rows": list(range(1000))}, steps)) == 1000
+    with pytest.raises(RuntimeError, match=r"^mcp select found over 1000 values; narrow it$"):
+        leaf.pick({"rows": list(range(1001))}, steps)

@@ -339,3 +339,63 @@ def test_the_readme_lists_every_declared_dependency():
     names = [re.match(r"[\w-]+", item).group() for found in lists for item in re.findall(r'"([^"]+)"', found)]
     assert len(lists) == 2 and "mcp" in names and "pytest" in names
     assert [name for name in names if name not in re.findall(r"`([\w-]+)", section)] == []
+
+
+def probe_script(name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, os.path.join(APP_DIR, "pusher", "probes", name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("script", ["host_probes", "account_probes"])
+def test_the_reference_names_every_subcommand_of_a_probe_script(script):
+    """The sentence that names a script lists its subcommands, each one and no other."""
+    found = re.search(r"`pusher/probes/%s\.py`[^.]*?with the subcommands ([^.]*?)(?:\.|$)" % script,
+                      read("docs", "reference.md"), re.M)
+    assert found, script
+    assert sorted(re.findall(r"`([a-z-]+)`", found.group(1))) == sorted(probe_script(script).ARG_COUNTS)
+
+
+def test_the_reference_names_the_sources_whose_target_text_names_a_skill(mcp):
+    import asyncio
+    import sdk_names
+    tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    text = sdk_names.schema(tools["watch_add"])["properties"]["target"]["description"]
+    # One piece per source: from its "A <source> target is" to the next one.
+    pieces = re.split(r"(?=\bAn? [a-z_]+ target is \{)", text)[1:]
+    named = {re.match(r"An? ([a-z_]+) target", piece).group(1) for piece in pieces
+             if re.search(r"; see the [a-z-]+ skill", piece)}
+    assert len(pieces) > len(named) > 0
+    found = re.search(r"names the one for (\w+) sources: ([^.]*)\.", read("docs", "reference.md"))
+    listed = set(re.findall(r"`([a-z_]+)`", found.group(2)))
+    assert listed == named
+    assert found.group(1) == {4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}[len(named)]
+
+
+def test_the_unread_numbers_in_the_documents_are_the_code_values():
+    import sys
+    sys.path.insert(0, os.path.join(APP_DIR, "pusher"))
+    import watch_push
+    count = watch_push.UNREAD_CHECKS
+    assert watch_push.PROBE_UNREAD == 2 and watch_push.RUN_TIMEOUT == 10
+    assert "before it is reported false (default %d)" % count in read("docs", "reference.md")
+    assert "| %d in a row | Unread cycles before a check reads false (`unread_checks`)" % count in read(
+        "docs", "operators-guide.md")
+    assert "`unread_checks` unread cycles in a row, %d by default" % count in read("docs", "operators-guide.md")
+    assert "- `unread_checks`: optional, default %d." % count in read("docs", "install-guide.md")
+    assert "Default %d, set in the pusher config" % count in read("docs", "glossary.md")
+    for skill in ("watching", "claude-accounts"):
+        assert "only after %d unread cycles in a row" % count in read("watchwire_mcp", "skills", skill, "SKILL.md")
+    assert "a check stayed unread <n> cycles in a row; reported false" in read("docs", "operators-guide.md")
+    assert "a check stayed unread %d cycles in a row; reported false" in read("pusher", "watch_push.py")
+
+
+def test_the_dry_run_words_in_the_documents_are_the_ones_the_pusher_prints():
+    source = read("pusher", "watch_push.py")
+    assert '"unread" if ok is None else "true" if ok else "false"' in source
+    for doc in ("docs/reference.md", "docs/install-guide.md"):
+        text = read(*doc.split("/"))
+        assert "`name true`, `name false` or `name unread`" in text, doc
+        assert "`name true` or `name false`" not in text, doc

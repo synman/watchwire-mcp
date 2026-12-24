@@ -16,12 +16,12 @@ Every tool, source, check kind and setting, in one place. For how the parts fit,
 
 The `process` watch source reads the stored report. Its target keys: `node` (one of `WATCHWIRE_HOSTS`), `checks` (a non-empty list of at most 128 check objects, required), and `stale_after` (seconds, optional, default 300). Each check has a `name` matching `[A-Za-z0-9._:-]{1,64}`, a `kind`, and that kind's fields, with unique names:
 
-- `tmux_session` (`session`): true when `tmux has-session -t <session>` exits 0
-- `process` (`match`): true when a process command line contains the substring `match`
+- `tmux_session` (`session`): true when `tmux has-session -t <session>` exits 0; a `tmux` that cannot run or gives no answer within 10 s leaves the check unread
+- `process` (`match`): true when a process command line contains the substring `match`; a process table that `ps` does not give within 10 s leaves the check unread
 - `heartbeat_file` (`path`, `max_age`): true when the file was modified at most `max_age` seconds ago; `path` must start with `~/` and have no `..` segment
 - `log_match` (`path`, `regex`): true when the last 64 KiB of the file match `regex`; `path` must start with `~/` and have no `..` segment, and `regex` must compile and be at most 256 characters with no backreference and no repeat nested in a repeat (the pattern is never echoed on refusal); each owner regex search runs in a child process killed after 2 s, and a timed-out search reads as no match
 - `changed` (`path`): true while the files matched by the glob `path` are unchanged since the pusher's baseline; `path` may hold glob characters, at most 2 of its `/` parts may hold a glob character, and `**` is refused; it must start with `~/` and have no `..` segment
-- `probe` (`probe`): true when the command the pusher config's `probes` map names exits 0; `probe` must match `[A-Za-z0-9._:-]{1,64}`, and a name the map does not hold is false. A Linux host can name `pusher/probes/host_probes.py` in that map, with the subcommands `uptime-over`, `last-boot-clean`, `kernel-log-absent`, `file-match-count-at-most`, `no-failed-units`, `containers-healthy`, `containers-running-at-least`, `no-failed-user-units-matching`, `user-units-active`, `glob-count-at-least`, `http-status`, `ingress-status` and `process-not-stuck`. A node that rotates Claude accounts with claude-swap can name `pusher/probes/account_probes.py`, with the subcommands `on-account`, `return-on-time`, `capacity`, `healthy` and `will-last`
+- `probe` (`probe`): true when the command the pusher config's `probes` map names exits 0; `probe` must match `[A-Za-z0-9._:-]{1,64}`, and a name the map does not hold is false. Exit 2 means the probe could not read its state and leaves the check unread, as does a command that cannot run or is killed at 10 s; any other exit is false. A Linux host can name `pusher/probes/host_probes.py` in that map, with the subcommands `uptime-over`, `last-boot-clean`, `kernel-log-absent`, `file-match-count-at-most`, `no-failed-units`, `containers-healthy`, `containers-running-at-least`, `no-failed-user-units-matching`, `user-units-active`, `glob-count-at-least`, `http-status`, `ingress-status` and `process-not-stuck`. A node that rotates Claude accounts with claude-swap can name `pusher/probes/account_probes.py`, with the subcommands `on-account`, `ready`, `return-on-time`, `capacity`, `healthy` and `will-last`
 
 - `json_above` (`path`, `key`, `value`, optional `where`): true when the number at `key` is above `value` in the newest usable file the glob `path` matches. A usable file's last line is a JSON object that holds a number at `key` and equals every pair in `where`, so a run still going is passed over; only the 20 newest files are read. `path` follows the `changed` rules, and may also be `~/.claude/test-timings/<suite>/run-*.jsonl`
 - `json_value` (`path`, `select`, `op`, optional `value`): true while one value picked from the JSON file at `path` meets `op`. The whole file is one JSON document of at most 1 MiB, so a pretty-printed file works. `path` starts with `~/`, has no `..` segment and no glob character, and is not a protected location. `select` is dot-separated keys with `[n]` list indexes, such as `accounts[1].usage.pct`, at most 120 characters, and may not use `[*]`. `op` is `above` or `below` (`value` a finite number), `equals` or `differs` (`value` a string of 1 to 200 characters, a number or a bool), or `present` or `absent` (no `value`). A file that is missing, unreadable, too big or not JSON reads false for every `op`. A value that is missing or `null` reads false, except for `absent`, which reads true. `above` and `below` are false for a value that is not a number; `equals` and `differs` are false for a list or an object (proof: `watchwire_mcp/checks.py` `_validate_json_value`; `pusher/watch_push.py` `json_value`; `tests/test_json_value.py`)
@@ -37,7 +37,7 @@ A request with no valid bearer may send at most 1 MiB, and its body must be whol
 
 ## Served skills
 
-On mcp 2.x with `pyyaml` installed, the server serves each folder under `watchwire_mcp/skills/` as a skill. A skill is a short procedure an agent loads before it acts; each is one `SKILL.md` of at most 150 lines. The server instructions name all four, and the `target` description of `watch_add` names the one for each source. On mcp 1.x no skill is served, and the instructions say so (proof: `tests/test_skill.py`, which finds the folders on disk, reads each skill back from a running server and checks every name a skill quotes against the code).
+On mcp 2.x with `pyyaml` installed, the server serves each folder under `watchwire_mcp/skills/` as a skill. A skill is a short procedure an agent loads before it acts; each is one `SKILL.md` of at most 150 lines. The server instructions name all four, and the `target` description of `watch_add` names the one for six sources: `process`, `chat`, `timer`, `mcp`, `azure` and `github`. On mcp 1.x no skill is served, and the instructions say so (proof: `tests/test_skill.py`, which finds the folders on disk, reads each skill back from a running server and checks every name a skill quotes against the code).
 
 | Skill | Load it for |
 |---|---|
@@ -106,17 +106,18 @@ Config keys (`pusher/pusher.example.json` is the template; keys starting with `_
 - `interval`: seconds between cycles (default 60). Until the first push of a run lands, the pusher retries every 10 seconds instead
 - `check_cache`: optional path. Each successful push saves the service's check list there, and a restart runs that list from its first cycle instead of pushing an empty report
 - `bad_checks`: failed checks in a row before a name is reported false (default 2); a `log_match`, `json_above` or `json_value` is reported as read, never debounced
+- `unread_checks`: cycles in a row a check may stay unread before it is reported false (default 5). A `tmux_session`, `process` or `probe` check is unread when its state could not be read: `tmux` or `ps` gave no answer within 10 s or could not run, or the probe could not run, was killed at 10 s or exited 2. An unread check keeps its last reported value and never counts toward `bad_checks`
 
 The check list comes from the service. Each push answers with `checks` in the `watch_report` answer: the union of this node's active `process` watches, sorted by name. The pusher runs that list on the next cycle, so a new check runs up to two intervals after the `watch_add`: one push to learn the name, one cycle to run it. A name that the pusher cannot run is reported false at once. The service holds the list; there is no list to keep in the pusher config.
 
 Check kinds, as the service defines them (`watchwire_mcp/checks.py`); a name matches `[A-Za-z0-9._:-]{1,64}`:
 
-- `tmux_session` (`session`): true when `tmux has-session -t <session>` exits 0
-- `process` (`match`): true when a process command line contains the substring `match`, excluding the pusher itself
+- `tmux_session` (`session`): true when `tmux has-session -t <session>` exits 0; unread when `tmux` cannot run or gives no answer within 10 s
+- `process` (`match`): true when a process command line contains the substring `match`, excluding the pusher itself; unread when `ps` fails or gives no answer within 10 s
 - `heartbeat_file` (`path`, `max_age`): true when the file exists and was modified at most `max_age` seconds ago; `~` is expanded
 - `log_match` (`path`, `regex`): true when the last 64 KiB of the file match `regex`; a missing file or a regex that fails at run time is false
 - `changed` (`path`): true while the glob `path` matches the baseline taken on the check's first run, or on the first run after a path change or a pusher restart; `~` is expanded; at most 2 of its `/` parts may hold a glob character, and `**` is refused
-- `probe` (`probe`): true when the command the pusher config's `probes` map names exits 0 within 10 s; a name missing from the map is false
+- `probe` (`probe`): true when the command the pusher config's `probes` map names exits 0 within 10 s; a name missing from the map is false; exit 2, a kill at 10 s or a command that cannot run is unread, and any other exit is false
 - `json_above` (`path`, `key`, `value`, optional `where`): true when the newest usable file's last JSON line holds a number at `key` above `value`; no usable file is false
 - `json_value` (`path`, `select`, `op`, optional `value`): true while the one value `select` picks from the JSON file meets `op`; a file it cannot read is false
 
@@ -124,7 +125,7 @@ The pusher sends the bearer from `WATCHWIRE_ADMIN_TOKEN` in its environment when
 
 A `launchd` agent starts with a minimal `PATH`, so the plist sets one that holds `tmux`; without it every `tmux_session` check reads false.
 
-Dry run, which prints `name true` or `name false` per check from a checks file in the shape the service returns, and makes no network call:
+Dry run, which prints `name true`, `name false` or `name unread` per check from a checks file in the shape the service returns, and makes no network call:
 
 ```bash
 python3 pusher/watch_push.py --config pusher/pusher.example.json --once --dry-run --checks pusher/checks.example.json
@@ -166,7 +167,7 @@ Every setting is an environment variable. "Fed by the deploy" means you supply t
 | `WATCHWIRE_MCP_BEARERS` | Secret. `name=bearer` pairs, comma-separated, for MCP servers that do not take the admin bearer; every other server gets the admin bearer. Fed by the deploy, as an environment value or the file `/run/secrets/WATCHWIRE_MCP_BEARERS`; never logged. A file `/run/secrets/WATCHWIRE_MCP_BEARER.<server>` holding only that server's bearer does the same for one server; naming a server both ways stops the start. Read once at start, then removed from the environment | unset |
 | `WATCHWIRE_OWNER` | The session a refusal tells agents to ask when a source or server is not wired | "this service's owner" |
 | `WATCHWIRE_MCP_SERVERS` | Comma-separated MCP mount names an `mcp` watch may call, each at its `WATCHWIRE_MCP_URLS` address or the MCP base; unset allows none | unset |
-| `WATCHWIRE_AGENT_TAGS` | Comma-separated agent chat tags with no hyphen, such as `robot` for posts that open with `[robot]`. A chat watch skips them like hyphenated tags. The deploy sets it from `WATCHWIRE_DEPLOY_AGENT_TAGS` | unset |
+| `WATCHWIRE_AGENT_TAGS` | Comma-separated agent chat tags the built-in pattern does not match: one with no hyphen, such as `robot` for posts that open with `[robot]`, or one with a capital letter, such as `Helper-Bot`. A chat watch skips them like hyphenated lower-case tags. The deploy sets it from `WATCHWIRE_DEPLOY_AGENT_TAGS` | unset |
 | `WATCHWIRE_PROBE_HOSTS` | Comma-separated hosts a probe may reach; unset allows none | unset |
 | `WATCHWIRE_PROBE_AUTH_HOST` | The one host that may get `WATCHWIRE_PROBE_BASIC_AUTH`, by name, over https on port 443. Not a secret | unset (basic auth refused) |
 | `WATCHWIRE_PROBE_BASIC_AUTH` | The `user:password` a probe with `auth: "basic"` sends, only to an allowed host; fed by the deploy; never logged. Read once at start, then removed from the environment, so no subprocess inherits it | unset |

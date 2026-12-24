@@ -115,11 +115,11 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 
 ## Traps
 
-- A failed read and an unhealthy probe both show false. Only a hand run tells them apart.
+- A failed read is not a down. While a probe exits 2 the pusher holds the check at its last value, and shows false only after 5 unread cycles in a row. A hand run tells a failed read from an unhealthy probe.
 - Ready means under the line. The engine may still hold: it rests after a switch, and it will not move for a small gain. That hold is not a fault.
 - A disabled account never has room, however low its usage reads. Run "cswap list --json" by hand to see which rows say disabled.
 - A window that has reset has no row at all. The probes read a missing row as ready.
-- A probe must end within the pusher's run limit of 10 seconds, or it reads false. The script gives one whole reading 8 seconds and then reports a failed read, so a slow switcher shows as exit 2 on a hand run.
+- A probe must end within the pusher's run limit of 10 seconds, or that cycle is unread. The script gives one whole reading 8 seconds and then reports a failed read, so a slow switcher shows as exit 2 on a hand run.
 - Many probes do not mean many reads, but many nodes do. Each node's probes start the switcher four times a cycle. Add account checks you will act on, not every one you can.
 - A wake reaches only the watch's owner. An owner on the same node may have no account left to run on. Own the `capacity` watch from a session on another node, or say in `instructions` that the operator must be told.
 - The stamp file for return-on-time holds one time and nothing else. Delete it only to start the wait again.

@@ -384,6 +384,14 @@ class NoiseTests(unittest.TestCase):
             self.assertEqual(len(self.run_poll(posts, agent_posts=True)), 3)
         self.assertEqual([l.split(" :: ")[1] for l in lines], ["[robots] hi"])
 
+    def test_a_hyphenated_tag_with_a_capital_is_an_agent_s_only_when_named(self):
+        # The built-in pattern is lower-case on purpose: a person's "[FOLLOW-UP]" must never be passed over.
+        posts = [msg(1, "[Helper-Bot] done"), msg(2, "[FOLLOW-UP] please read")]
+        self.assertEqual(len(self.run_poll(posts)), 2)
+        with mock.patch.dict(os.environ, {"WATCHWIRE_AGENT_TAGS": "Helper-Bot"}):
+            lines = self.run_poll(posts)
+        self.assertEqual([l.split(" :: ")[1] for l in lines], ["[FOLLOW-UP] please read"])
+
     def test_agent_posts_kept_when_asked(self):
         lines = self.run_poll([msg(1, "[helper-bot] Status: done")], agent_posts=True)
         self.assertEqual(len(lines), 1)

@@ -123,6 +123,9 @@ def _list(run, cswap, deadline):
         raise ReadFailed("read failed: not a schemaVersion 1 answer")
     if not isinstance(data.get("accounts"), list):
         raise ReadFailed("read failed: accounts is not a list")
+    if not data["accounts"]:
+        # No verb can judge an empty list, and one that only looks for a fault would call it healthy.
+        raise ReadFailed("read failed: no accounts listed")
     for account in data["accounts"]:
         if not isinstance(account, dict):
             raise ReadFailed("read failed: an account is not an object")
@@ -174,7 +177,7 @@ def _cached(path):
     if isinstance(data.get("failed"), str):
         return data
     accounts, settings = data.get("accounts"), data.get("settings")
-    whole = (isinstance(accounts, list) and all(isinstance(account, dict) for account in accounts)
+    whole = (isinstance(accounts, list) and accounts and all(isinstance(account, dict) for account in accounts)
              and isinstance(settings, dict) and set(settings) == set(SETTINGS) and "active" in data)
     return data if whole else None
 
@@ -333,11 +336,12 @@ def return_on_time(data, given, max_age, number, minutes, path, clock):
         # The engine never returns to a slot held out of rotation, so there is no return to time.
         _clear_stamp(path)
         return HEALTHY, f"account {number} is disabled"
-    if not _fresh(account, max_age):
-        raise ReadFailed(f"read failed: account {number} usage is not fresh")
     if data["active"] == number:
+        # Active is read from the list, not from usage, so stale usage never keeps an old stamp alive.
         _clear_stamp(path)
         return HEALTHY, f"account {number} is active"
+    if not _fresh(account, max_age):
+        raise ReadFailed(f"read failed: account {number} usage is not fresh")
     if not _ready(account, _lines(data["settings"], given)):
         _clear_stamp(path)
         return HEALTHY, f"account {number} is not ready"
@@ -352,11 +356,8 @@ def return_on_time(data, given, max_age, number, minutes, path, clock):
 
 
 def capacity(data, given, max_age):
-    accounts = data["accounts"]
-    if not accounts:
-        raise ReadFailed("read failed: no accounts listed")
     lines = _lines(data["settings"], given)
-    enabled = [account for account in accounts if not _disabled(account)]
+    enabled = [account for account in data["accounts"] if not _disabled(account)]
     fresh = [account for account in enabled if _fresh(account, max_age)]
     for account in fresh:
         if _ready(account, lines):

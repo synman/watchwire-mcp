@@ -7,8 +7,9 @@ Usage:
 
 The check list comes from the service: each push answers with the node's list, and the next
 cycle runs that list. Without --once the pusher loops: one cycle, sleep `interval` seconds, repeat.
---dry-run --checks FILE prints one line per check as `name true` or `name false` and makes no
-network call.
+--dry-run --checks FILE prints one line per check as `name true`, `name false` or `name unread` and
+makes no network call. A check is unread when its state could not be read: `ps` or `tmux` did not answer
+in time, or a probe did not run, ran out of time or exited 2.
 """
 
 import argparse
@@ -18,6 +19,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -43,6 +45,8 @@ LOG_TAIL = 65536
 JSON_FILES = 20
 JSON_MAX = 1048576  # bytes: a json_value file over this is not read
 CHECK_WORKERS = 4  # checks run at once, so one that hangs for RUN_TIMEOUT does not hold up the rest
+UNREAD_CHECKS = 5  # cycles in a row a check may stay unread before it is reported false
+PROBE_UNREAD = 2  # a probe's exit code for "I could not read the state"
 
 
 class ConfigError(Exception):
@@ -68,10 +72,10 @@ def load_config(path):
         raise ConfigError("url must be a non-empty string")
     interval = raw.get("interval", 60)
     bad_checks = raw.get("bad_checks", 2)
-    if not isinstance(interval, int) or interval <= 0:
-        raise ConfigError("interval must be a positive integer")
-    if not isinstance(bad_checks, int) or bad_checks <= 0:
-        raise ConfigError("bad_checks must be a positive integer")
+    unread_checks = raw.get("unread_checks", UNREAD_CHECKS)
+    for key, value in (("interval", interval), ("bad_checks", bad_checks), ("unread_checks", unread_checks)):
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ConfigError("%s must be a positive integer" % key)
     probes = raw.get("probes", {})
     if not isinstance(probes, dict) or not all(valid_probe(name, argv) for name, argv in probes.items()):
         raise ConfigError("probes must map names to argv lists whose program is an absolute path")
@@ -79,7 +83,7 @@ def load_config(path):
     if check_cache is not None and (not isinstance(check_cache, str) or not check_cache):
         raise ConfigError("check_cache must be a non-empty path")
     return {"node": raw["node"], "url": raw["url"], "interval": interval, "bad_checks": bad_checks,
-            "probes": probes, "check_cache": check_cache}
+            "unread_checks": unread_checks, "probes": probes, "check_cache": check_cache}
 
 
 def valid_probe(name, argv):
@@ -103,25 +107,29 @@ def load_checks_file(path):
 
 
 def tmux_session(session, run=None):
+    """True when tmux has the session, False when it says it has not, None when tmux did not answer."""
     runner = run or subprocess.run
     try:
         proc = runner(["tmux", "has-session", "-t", session], capture_output=True, timeout=RUN_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as exc:
-        log.debug("%s failed %s", "tmux_session", type(exc).__name__)
-        return False
+        log.debug("%s unread %s", "tmux_session", type(exc).__name__)
+        return None
     return proc.returncode == 0
 
 
 def process(match, run=None, self_pid=None):
+    """True when a process command line holds match, False when none does, None when the process table
+    could not be read: a table that was not read says nothing about the process."""
     runner = run or subprocess.run
     own_pid = os.getpid() if self_pid is None else self_pid
     try:
         proc = runner(PS_ARGS, capture_output=True, text=True, timeout=RUN_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as exc:
-        log.debug("%s failed %s", "process", type(exc).__name__)
-        return False
+        log.debug("%s unread %s", "process", type(exc).__name__)
+        return None
     if proc.returncode != 0:
-        return False
+        log.debug("%s unread exit %d", "process", proc.returncode)
+        return None
     for line in proc.stdout.splitlines():
         pid_text, _, command = line.strip().partition(" ")
         if not pid_text.isdigit() or int(pid_text) == own_pid:
@@ -134,14 +142,27 @@ def process(match, run=None, self_pid=None):
 
 
 def probe(argv, run=None):
-    """True when the node-defined command exits 0 within RUN_TIMEOUT. No shell; any failure to run is False."""
+    """True when the node-defined command exits 0 within RUN_TIMEOUT, with no shell. None when it could not
+    read its state: it did not run, ran out of time or exited PROBE_UNREAD. Any other exit is False."""
     runner = run or subprocess.run
     try:
         proc = runner(argv, capture_output=True, timeout=RUN_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as exc:
-        log.debug("%s failed %s", "probe", type(exc).__name__)
-        return False
-    return proc.returncode == 0
+        log.debug("%s unread %s", "probe", type(exc).__name__)
+        return None
+    if proc.returncode != 0:
+        log.debug("%s exit %d", "probe", proc.returncode)
+    return None if proc.returncode == PROBE_UNREAD else proc.returncode == 0
+
+
+def open_regular(path):
+    """The regular file at path, open for reading bytes. Anything else is an OSError, and a named pipe is
+    refused at once: a plain open of one waits for a writer that may never come."""
+    fd = os.open(os.path.expanduser(path), os.O_RDONLY | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("not a regular file")
+    return os.fdopen(fd, "rb")
 
 
 def heartbeat_file(path, max_age, now=None):
@@ -164,7 +185,7 @@ def log_match(path, regex):
         log.warning("check path resolves to a protected location; not read")
         return False
     try:
-        with open(os.path.expanduser(path), "rb") as fh:
+        with open_regular(path) as fh:
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - LOG_TAIL))
             text = fh.read(LOG_TAIL).decode("utf-8", errors="replace")
@@ -190,7 +211,7 @@ def glob_state(path):
 def _last_record(path):
     """The JSON object on the last line of the file, or None. Only the last LOG_TAIL bytes are read."""
     try:
-        with open(path, "rb") as fh:
+        with open_regular(path) as fh:
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - LOG_TAIL))
             lines = fh.read(LOG_TAIL).splitlines()
@@ -232,7 +253,8 @@ def json_above(path, key, value, where=None):
 
 def json_value(path, select, op, value=None):
     """True while the value picked from the JSON file at path satisfies op. The whole file is one JSON
-    document. A protected path, a missing, unreadable, oversized or non-JSON file is False for every op.
+    document. A protected path, a missing, unreadable, oversized or non-JSON file, or a path that is not a
+    regular file, is False for every op.
     The value is found when select picks exactly one item that is not null; absent means nothing found
     or null."""
     if real_path_protected(path):
@@ -240,7 +262,7 @@ def json_value(path, select, op, value=None):
         return False
     try:
         steps = parse_select(select)
-        with open(os.path.expanduser(path), "rb") as fh:
+        with open_regular(path) as fh:
             raw = fh.read(JSON_MAX + 1)
         if len(raw) > JSON_MAX:
             raise ValueError("file over JSON_MAX")
@@ -302,8 +324,25 @@ def run_check(check, run=None, now=None, self_pid=None, baselines=None, probes=N
     return heartbeat_file(check["path"], check["max_age"], now=now)
 
 
+def hold_unread(fails, unread, name, bad_checks, unread_checks, settled):
+    """The report value of a check whose state could not be read this cycle: its last verdict, held.
+
+    A failed read says nothing about the thing checked, so it never counts toward bad_checks. After
+    unread_checks unread cycles in a row the value is False, so a check that can never be read still
+    reaches its owner. Before that a name already down stays False, a settled name stays True, and any
+    other name is None (pending: left out of the report)."""
+    unread[name] = unread.get(name, 0) + 1
+    if unread[name] >= unread_checks:
+        if unread[name] == unread_checks:
+            log.warning("a check stayed unread %d cycles in a row; reported false", unread_checks)
+        return False
+    if fails.get(name, 0) >= bad_checks:
+        return False
+    return True if name in settled else None
+
+
 def run_checks(checks, **kwargs):
-    """Name -> result for every check, CHECK_WORKERS at a time."""
+    """Name -> result for every check, CHECK_WORKERS at a time. A result is True, False or None for unread."""
     with concurrent.futures.ThreadPoolExecutor(CHECK_WORKERS) as pool:
         return dict(zip([check["name"] for check in checks],
                         pool.map(lambda check: run_check(check, **kwargs), checks)))
@@ -390,7 +429,8 @@ def next_checks(answer, old):
 
 def new_state(checks=None):
     """A pusher starts with the cached list when it has one, else none: its first push brings the list."""
-    return {"checks": list(checks or []), "fails": {}, "baselines": {}, "pushed": False, "settled": set()}
+    return {"checks": list(checks or []), "fails": {}, "unread": {}, "baselines": {}, "pushed": False,
+            "settled": set()}
 
 
 def load_cached_checks(path):
@@ -413,7 +453,7 @@ def save_checks(path, checks):
     """Write the list atomically; a failed write is logged and never stops the pusher."""
     full = os.path.expanduser(path)
     try:
-        os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
+        os.makedirs(os.path.dirname(full) or ".", mode=0o700, exist_ok=True)
         tmp = full + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(checks, fh)
@@ -433,6 +473,7 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
     fails = state["fails"]
     baselines = state.setdefault("baselines", {})
     settled = state.setdefault("settled", set())
+    unread = state.setdefault("unread", {})
     report = {}
     results = run_checks([check for check in checks if "kind" in check], run=run, now=now, self_pid=self_pid,
                          baselines=baselines, probes=config.get("probes", {}))
@@ -446,10 +487,15 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
         # healthy at False, so holding it at True would report a match that is not there; it is reported as read.
         if check["kind"] in ("log_match", "json_above", "json_value"):
             report[name] = ok
+            continue
+        if ok is None:
+            verdict = hold_unread(fails, unread, name, config["bad_checks"],
+                                  config.get("unread_checks", UNREAD_CHECKS), settled)
         else:
+            unread.pop(name, None)
             verdict = debounce(fails, name, ok, config["bad_checks"], settled=settled)
-            if verdict is not None:
-                report[name] = verdict
+        if verdict is not None:
+            report[name] = verdict
     answer = push(config["node"], config["url"], report, client_factory=client_factory)
     pushed = answer is not None
     true_count = sum(1 for value in report.values() if value)
@@ -464,9 +510,10 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
         if config.get("check_cache"):
             save_checks(config["check_cache"], new_checks)
         kept = {check["name"] for check in new_checks}
-        for name in list(fails):
-            if name not in kept:
-                del fails[name]
+        for gone in (fails, unread):
+            for name in list(gone):
+                if name not in kept:
+                    del gone[name]
         for name in list(baselines):
             if name not in kept:
                 del baselines[name]
@@ -477,7 +524,7 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
 def dry_run(checks, run=None, now=None, self_pid=None, probes=None):
     for check in checks:
         ok = run_check(check, run=run, now=now, self_pid=self_pid, probes=probes)
-        print("%s %s" % (check["name"], "true" if ok else "false"))
+        print("%s %s" % (check["name"], "unread" if ok is None else "true" if ok else "false"))
 
 
 def usage_error(message):

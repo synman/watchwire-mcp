@@ -2,6 +2,7 @@ import ast
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -64,7 +65,8 @@ def new_state():
 
 
 def test_a_new_pusher_starts_with_no_checks_fail_counts_or_baselines():
-    assert watch_push.new_state() == {"checks": [], "fails": {}, "baselines": {}, "pushed": False, "settled": set()}
+    assert watch_push.new_state() == {"checks": [], "fails": {}, "unread": {}, "baselines": {}, "pushed": False,
+                                      "settled": set()}
 
 
 def write_json(tmp_path, name, data):
@@ -99,11 +101,11 @@ def test_tmux_true_and_false_use_argument_list():
     assert watch_push.tmux_session("agent-a", run=lambda a, **k: done(1)) is False
 
 
-def test_tmux_missing_binary_is_false():
+def test_tmux_missing_binary_is_unread():
     def run_missing(args, **kw):
         raise FileNotFoundError("tmux")
 
-    assert watch_push.tmux_session("agent-a", run=run_missing) is False
+    assert watch_push.tmux_session("agent-a", run=run_missing) is None
 
 
 def test_process_true_false_and_self_exclusion():
@@ -119,8 +121,8 @@ def test_process_excludes_own_pid_and_ps_call():
     assert watch_push.process("needle", run=lambda a, **k: done(0, out), self_pid=own) is False
 
 
-def test_process_ps_failure_is_false():
-    assert watch_push.process("x", run=lambda a, **k: done(1, "")) is False
+def test_process_ps_failure_is_unread():
+    assert watch_push.process("x", run=lambda a, **k: done(1, "4242 x\n")) is None
 
 
 def test_heartbeat_true_false_and_missing(tmp_path):
@@ -384,15 +386,15 @@ def test_unrunnable_returned_shapes_are_reported_false(check):
     assert report == {"a": False}
 
 
-def test_runner_timeout_is_false_and_runners_get_a_timeout():
+def test_runner_timeout_is_unread_and_runners_get_a_timeout():
     seen = []
 
     def hangs(args, **kw):
         seen.append(kw.get("timeout"))
         raise subprocess.TimeoutExpired(args, kw["timeout"])
 
-    assert watch_push.tmux_session("agent-a", run=hangs) is False
-    assert watch_push.process("agent-a", run=hangs) is False
+    assert watch_push.tmux_session("agent-a", run=hangs) is None
+    assert watch_push.process("agent-a", run=hangs) is None
     assert seen == [watch_push.RUN_TIMEOUT, watch_push.RUN_TIMEOUT]
 
 
@@ -662,15 +664,27 @@ def test_probe_is_true_on_exit_zero_and_false_on_nonzero():
     assert watch_push.probe(["/bin/false"], run=lambda argv, **kw: done(1)) is False
 
 
-def test_probe_is_false_on_timeout_and_on_oserror():
+def test_probe_is_unread_on_timeout_and_on_oserror():
     def timeout(argv, **kw):
         raise subprocess.TimeoutExpired(argv, 10)
 
     def missing(argv, **kw):
         raise OSError("no such file")
 
-    assert watch_push.probe(["/bin/x"], run=timeout) is False
-    assert watch_push.probe(["/bin/x"], run=missing) is False
+    assert watch_push.probe(["/bin/x"], run=timeout) is None
+    assert watch_push.probe(["/bin/x"], run=missing) is None
+
+
+@pytest.mark.parametrize("code,expected", [(0, True), (1, False), (2, None), (3, False), (127, False), (-9, False)])
+def test_probe_reads_exit_two_alone_as_unread(code, expected):
+    assert watch_push.probe(["/bin/x"], run=lambda argv, **kw: done(code)) is expected
+
+
+def test_probe_logs_a_nonzero_exit_code_at_debug(caplog):
+    with caplog.at_level(logging.DEBUG, logger="watch_push"):
+        watch_push.probe(["/bin/x"], run=lambda argv, **kw: done(3))
+        watch_push.probe(["/bin/x"], run=lambda argv, **kw: done(0))
+    assert [record.getMessage() for record in caplog.records] == ["probe exit 3"]
 
 
 def test_probe_check_missing_from_probes_is_false_and_runs_nothing():
@@ -1014,3 +1028,172 @@ def test_the_pusher_imports_only_the_standard_library_and_this_repo():
             roots.add(node.module.split(".")[0])
     outside = sorted(roots - set(sys.stdlib_module_names) - {"watchwire_mcp"})
     assert outside == [], outside
+
+
+# The unread state: a check whose state could not be read is neither up nor down.
+
+def run_hangs(args, **kw):
+    raise subprocess.TimeoutExpired(args, kw.get("timeout", 10))
+
+
+def cycles(state, runs, **overrides):
+    """One cycle per runner, with the service answering the same list each time; the report of each."""
+    FakeClient.answer = answer(*state["checks"])
+    return [watch_push.run_cycle(config(**overrides), state, run=run, client_factory=FakeClient) for run in runs]
+
+
+def state_with(*checks):
+    state = new_state()
+    state["checks"] = list(checks)
+    return state
+
+
+PROC = {"name": "engine", "kind": "process", "match": "needle"}
+PS_UP = lambda args, **kw: done(0, "4242 needle\n")
+PS_GONE = lambda args, **kw: done(0, "4242 other\n")
+PS_ERROR = lambda args, **kw: done(1, "")
+PROBE = {"name": "up", "kind": "probe", "probe": "up"}
+PROBES = {"up": ["/bin/x"]}
+
+
+@pytest.mark.parametrize("unread", [run_hangs, PS_ERROR], ids=["ps-timeout", "ps-exit-1"])
+def test_a_process_table_that_cannot_be_read_never_counts_toward_down(unread):
+    state = state_with(PROC)
+    reports = cycles(state, [PS_UP] + [unread] * 4)
+    assert reports == [{"engine": True}] * 5
+    assert state["fails"] == {"engine": 0} and state["unread"] == {"engine": 4}
+
+
+def test_a_check_unread_for_unread_checks_cycles_is_reported_false_and_logged_once(caplog):
+    state = state_with(PROC)
+    with caplog.at_level(logging.WARNING, logger="watch_push"):
+        reports = cycles(state, [PS_UP] + [run_hangs] * 7)
+    assert reports == [{"engine": True}] * 5 + [{"engine": False}] * 3
+    lines = [record.getMessage() for record in caplog.records if "unread" in record.getMessage()]
+    assert lines == ["a check stayed unread 5 cycles in a row; reported false"]
+    assert "engine" not in caplog.text
+
+
+def test_unread_checks_comes_from_the_config():
+    assert cycles(state_with(PROC), [PS_UP] + [run_hangs] * 2, unread_checks=2) == [
+        {"engine": True}, {"engine": True}, {"engine": False}]
+
+
+def test_a_name_never_seen_up_stays_out_of_the_report_while_unread():
+    assert cycles(state_with(PROC), [run_hangs] * 5) == [{}] * 4 + [{"engine": False}]
+
+
+def test_a_check_already_down_stays_down_while_unread():
+    reports = cycles(state_with(PROC), [PS_UP, PS_GONE, PS_GONE, run_hangs, run_hangs])
+    assert reports == [{"engine": True}, {"engine": True}] + [{"engine": False}] * 3
+
+
+def test_a_read_ends_a_run_of_unread_cycles():
+    state = state_with(PROC)
+    reports = cycles(state, [PS_UP] + [run_hangs] * 4 + [PS_UP] + [run_hangs] * 4)
+    assert reports == [{"engine": True}] * 10
+    assert state["unread"] == {"engine": 4}
+
+
+def test_an_unread_cycle_between_two_misses_neither_counts_nor_resets():
+    reports = cycles(state_with(PROC), [PS_UP, PS_GONE, run_hangs, PS_GONE])
+    assert reports == [{"engine": True}] * 3 + [{"engine": False}]
+
+
+def test_a_tmux_that_does_not_answer_is_held_like_an_unread_process_table():
+    def no_session(args, **kw):
+        return done(1)
+
+    reports = cycles(state_with(tmux("agent-a")), [run_ok, run_hangs, run_hangs, no_session, no_session])
+    assert reports == [{"agent-a": True}] * 4 + [{"agent-a": False}]
+
+
+def test_a_probe_that_exits_two_is_held_and_one_that_exits_one_is_down():
+    def exits(code):
+        return lambda argv, **kw: done(code)
+
+    reports = cycles(state_with(PROBE), [exits(0), exits(2), exits(2), exits(2), exits(1), exits(1)],
+                     probes=PROBES)
+    assert reports == [{"up": True}] * 5 + [{"up": False}]
+
+
+def test_a_name_leaving_the_list_drops_its_unread_count():
+    state = state_with(PROC, tmux("gone"))
+    state["unread"] = {"gone": 3, "engine": 1}
+    FakeClient.answer = answer(PROC)
+    watch_push.run_cycle(config(), state, run=run_hangs, client_factory=FakeClient)
+    assert state["unread"] == {"engine": 2}
+
+
+def test_a_json_check_is_never_held_as_unread(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    check = {"name": "v", "kind": "json_value", "path": "~/missing.json", "select": "a", "op": "present"}
+    assert cycles(state_with(check), [run_hangs] * 6) == [{"v": False}] * 6
+
+
+@pytest.mark.parametrize("key", ["interval", "bad_checks", "unread_checks"])
+@pytest.mark.parametrize("value", [0, -1, True, "5", 1.5, None])
+def test_load_config_refuses_a_count_that_is_not_a_positive_integer(tmp_path, key, value):
+    with pytest.raises(watch_push.ConfigError, match="%s must be a positive integer" % key):
+        watch_push.load_config(write_config(tmp_path, **{key: value}))
+
+
+def test_load_config_unread_checks_defaults_to_five_and_takes_a_number(tmp_path):
+    assert watch_push.load_config(write_config(tmp_path))["unread_checks"] == 5 == watch_push.UNREAD_CHECKS
+    assert watch_push.load_config(write_config(tmp_path, unread_checks=9))["unread_checks"] == 9
+
+
+def test_dry_run_prints_unread_for_a_check_that_could_not_be_read(capsys):
+    watch_push.dry_run([PROC, tmux("agent-a")], run=run_hangs)
+    assert capsys.readouterr().out == "engine unread\nagent-a unread\n"
+
+
+# A named pipe is never opened: a plain open of one waits for a writer.
+
+def within(seconds, call):
+    """The call's result, or the string "blocked" when it has not returned in time."""
+    box = []
+
+    def work():
+        try:
+            box.append((call(), None))
+        except Exception as exc:  # handed back to the test's own thread below
+            box.append((None, exc))
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if not box:
+        return "blocked"
+    if box[0][1] is not None:
+        raise box[0][1]
+    return box[0][0]
+
+
+@pytest.mark.parametrize("check", [
+    {"name": "v", "kind": "json_value", "path": "~/pipes/p", "select": "a", "op": "absent"},
+    {"name": "l", "kind": "log_match", "path": "~/pipes/p", "regex": "x"},
+    {"name": "j", "kind": "json_above", "path": "~/pipes/*", "key": "seconds", "value": 1},
+], ids=["json_value", "log_match", "json_above"])
+def test_a_named_pipe_is_refused_at_once_and_reads_false(tmp_path, monkeypatch, check):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "pipes").mkdir()
+    os.mkfifo(str(tmp_path / "pipes" / "p"))
+    assert within(5, lambda: watch_push.run_check(check)) is False
+
+
+def test_open_regular_reads_a_file_and_refuses_a_folder_and_a_pipe(tmp_path):
+    (tmp_path / "f").write_bytes(b"abc")
+    with watch_push.open_regular(str(tmp_path / "f")) as fh:
+        assert fh.read() == b"abc"
+    with pytest.raises(OSError):
+        watch_push.open_regular(str(tmp_path))
+    os.mkfifo(str(tmp_path / "p"))
+    with pytest.raises(OSError, match="not a regular file"):
+        within(5, lambda: watch_push.open_regular(str(tmp_path / "p")))
+
+
+def test_the_check_cache_folder_is_made_private(tmp_path):
+    cache = tmp_path / "state" / "checks.json"
+    watch_push.save_checks(str(cache), [])
+    assert stat.S_IMODE(cache.parent.stat().st_mode) == 0o700
