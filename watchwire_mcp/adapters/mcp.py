@@ -226,14 +226,14 @@ def _name(target):
 def _refresh(key, call, target):
     """Run the call once and store the outcome. Logs the call name, outcome and duration only: the
     answer and the error text never reach the log."""
-    started = time.monotonic()
+    started, read_at = time.monotonic(), int(time.time())
     try:
         check_read_only(call, target)
         value = call("tools/call", {"server": target["server"], "tool": target["tool"],
                                     "arguments": target.get("arguments", {})})
         result = dict(zip(("holds", "digest", "value"),
                           evaluate(_answer(target, value), target["predicate"])))
-        update = {"result": result, "fails": 0, "error": None}
+        update = {"result": result, "read_at": read_at, "fails": 0, "error": None}
     except Throttled as exc:
         log.debug("%s failed %s", "_refresh", type(exc).__name__)
         update = {"throttled": str(exc)}

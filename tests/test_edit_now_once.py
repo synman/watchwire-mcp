@@ -8,7 +8,7 @@ import pytest
 
 import sdk_names
 from watchwire_mcp import mcpcall, poller, reading, server, watch
-from watchwire_mcp.adapters import jira, mcp as mcp_source, process
+from watchwire_mcp.adapters import azure, jira, mcp as mcp_source, process, smoke_pack
 from watchwire_mcp.store import Store
 
 OWNER, OTHER = "a@node-b", "b@node-a"
@@ -194,6 +194,34 @@ def test_a_broken_reading_does_not_end_a_once_watch(store, monkeypatch):
     assert "Process job down" in step()[0] and store.get("p1")["closed"] is True
 
 
+def pack(status, *failing):
+    return {"ref": "p", "status": status, "failed": len(failing), "total": 3, "failing": list(failing), "closed": False}
+
+
+@pytest.mark.parametrize("before,after", [((), ("https://example.com/a",)), (("https://example.com/a",), ())])
+def test_a_once_smoke_pack_watch_ends_when_the_pack_breaks_or_heals(store, monkeypatch, before, after):
+    names = {True: "failed", False: "passed"}
+    store.add("s1", "smoke_pack", {"pack": "p"}, OWNER, now=T0, once=True)
+    step = rounds(store, monkeypatch, pack(names[bool(before)], *before), pack(names[bool(after)], *after),
+                  source=smoke_pack)
+    step()
+    body, = step()
+    assert "%s → %s" % (names[bool(before)], names[bool(after)]) in body and "CLOSED s1" in body
+    assert store.get("s1")["closed"] is True
+
+
+def test_a_tool_that_breaks_and_reads_again_does_not_end_a_once_watch(store, monkeypatch):
+    def seen(holds, failing=False):
+        return {"ref": "metrics-mcp/get_count", "pred": "above 5", "closed": False, "failing": failing,
+                "error": "no route" if failing else None, "ready": True, "holds": holds, "digest": "d", "value": "1"}
+    store.add("m1", "mcp", call_target(), OWNER, now=T0, once=True)
+    step = rounds(store, monkeypatch, seen(False), seen(False, failing=True), seen(False), seen(True), source=mcp_source)
+    step()
+    assert "failing: no route" in step()[0] and store.get("m1")["closed"] is False
+    assert "reading again" in step()[0] and store.get("m1")["closed"] is False
+    assert step() and store.get("m1")["closed"] is True
+
+
 def test_a_once_chat_ends_and_leaves_the_other_watch(store):
     store.add("c1", "chat", {"id": "x"}, OWNER, now=T0, once=True)
     store.add("c2", "chat", {"id": "x"}, OWNER, now=T0)
@@ -323,6 +351,33 @@ def test_a_tool_reading_waits_for_its_run_and_says_when_it_is_true_already(monke
     assert '"value": "9"' in found["value"] and "true already" in found["notes"][0]
     monkeypatch.setattr(mcp_source, "default_call", answering(1))
     assert REAL_LOOK("mcp", call_target(arguments={"a": 1}))["notes"] == []
+
+
+AZURE_TARGET = {"check": "count", "az": [["group", "list"]], "predicate": {"kind": "above", "value": 5}}
+
+
+@pytest.mark.parametrize("source,name,target", [(mcp_source, "mcp", call_target()), (azure, "azure", AZURE_TARGET)])
+def test_a_kept_answer_carries_the_time_of_its_own_run(monkeypatch, source, name, target):
+    """The value can be a whole interval old. read_at is the time it was read, not the time you looked."""
+    monkeypatch.setenv("WATCHWIRE_MCP_SERVERS", "metrics-mcp")
+    monkeypatch.setattr(source, "_STATE", {})
+    clock, reply = [T0], [answering(9)]
+    monkeypatch.setattr(source, "default_call", lambda *args: reply[0](*args))
+    monkeypatch.setattr(source.time, "time", lambda: clock[0])
+
+    def look(later, due=False):
+        clock[0] += later
+        reading._HELD.clear()
+        if due:
+            source._STATE[source._key(target)]["checked"] -= source.interval_of(target)
+        found = REAL_LOOK(name, target, clock=lambda: clock[0])
+        assert '"value": "9"' in found["value"]
+        return found["read_at"]
+    assert look(0) == T0
+    assert look(500) == T0
+    assert look(500, due=True) == T0 + 1000
+    reply[0] = answering(RuntimeError("no route"))
+    assert look(500, due=True) == T0 + 1000
 
 
 def test_a_tool_reading_that_fails_gives_the_reason(monkeypatch):

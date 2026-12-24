@@ -410,7 +410,7 @@ A watch says nothing until something changes, so you cannot tell a quiet watch f
 - `watch_add` returns `now` in its preview and in its answer.
 - `watch_now` shows it for a watch you already have.
 
-`now` holds `read_at` with one of three things: `value` and `notes`, or `error` when the source could not be read, or `pending` when it took over 8 seconds. An `error` does not refuse the watch. Read the notes: they say when the record is closed already, or when your condition is true already, because a watch wakes you on a change and not for the state it starts in.
+`now` holds `read_at` with one of three things: `value` and `notes`, or `error` when the source could not be read, or `pending` when it took over 8 seconds. An `azure` or `mcp` watch answers from its last good run, so its value can be one interval old, and `read_at` is the time of that run (proof: `tests/test_edit_now_once.py` `test_a_kept_answer_carries_the_time_of_its_own_run`). An `error` does not refuse the watch. Read the notes: they say when the record is closed already, or when your condition is true already, because a watch wakes you on a change and not for the state it starts in.
 
 A chat shows the messages of the last 24 hours that would have woken you, at most 20. A timer shows its schedule in `watch_now`. The value is cut at 1500 characters, and long key-like text is masked. A reading never moves the watch's place. The same answer comes back for 60 seconds, so looking again and again is no way to poll.
 

@@ -386,11 +386,11 @@ def evaluate(values, predicate):
 def _refresh(key, call, target):
     """Run the check once and store the outcome. Logs the check name, outcome and duration only:
     az output and error text never reach the log."""
-    started = time.monotonic()
+    started, read_at = time.monotonic(), int(time.time())
     try:
         values = [call("az", {"argv": argv}) for argv in target["az"]]
         result = dict(zip(("holds", "digest", "value"), evaluate(values, target["predicate"])))
-        update = {"result": result, "fails": 0, "error": None}
+        update = {"result": result, "read_at": read_at, "fails": 0, "error": None}
     except Throttled as exc:
         log.debug("%s failed %s", "_refresh", type(exc).__name__)
         update = {"throttled": str(exc)}

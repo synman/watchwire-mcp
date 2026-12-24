@@ -62,13 +62,15 @@ def _read(source, target, now):
         return _chat(target, now)
     from watchwire_mcp import engine, watch
     adapter = engine.load(source)
+    when = {}
     if source in ("azure", "mcp"):
         snap = _background(adapter, target)
+        with adapter._LOCK:
+            state = dict(adapter._STATE[adapter._key(target)])
         if not snap["ready"]:
-            with adapter._LOCK:
-                state = adapter._STATE[adapter._key(target)]
-                error = state.get("throttled") or state.get("error")
+            error = state.get("throttled") or state.get("error")
             return {"error": mask_all(error)} if error else {"pending": True}
+        when = {"read_at": state["read_at"]}  # the value is the last good run's, up to an interval old
     else:
         snap = adapter.snapshot(watch.watch_call(adapter), target)
     notes = []
@@ -79,7 +81,7 @@ def _read(source, target, now):
                      "is in now.")
     shown = {key: value for key, value in snap.items()
              if value is not None and key not in ("closed", "digest", "ready", "failing")}
-    return {"value": _cut(mask_all(json.dumps(shown, sort_keys=True, ensure_ascii=False))), "notes": notes}
+    return {"value": _cut(mask_all(json.dumps(shown, sort_keys=True, ensure_ascii=False))), "notes": notes, **when}
 
 
 def look(source, target, clock=time.time, wait=WAIT_SECONDS):

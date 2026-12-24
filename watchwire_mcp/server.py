@@ -692,7 +692,8 @@ def build_server(store):
         Sibling disambiguation: watch_events reads what the watch told you before; watch_list shows its
         settings; this reads its source once.
         Returns: watch_id, source, active, and now: read_at (epoch seconds) with value and notes, or
-        error, or pending when the source is slow. A chat's value is the lines of the last 24 hours that
+        error, or pending when the source is slow. An azure or mcp watch gives its last good run, and
+        read_at is that run's time, up to one interval ago. A chat's value is the lines of the last 24 hours that
         would have woken you. A timer's is its schedule. Long key-like text is masked. The watch's own
         place is not moved, so a change you see here still wakes you.
         """
