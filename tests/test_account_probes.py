@@ -53,13 +53,17 @@ def listing(*accounts, active=1, schema=1):
     return json.dumps({"schemaVersion": schema, "activeAccountNumber": active, "accounts": list(accounts)})
 
 
-def acct(number, *, usage=None, age=24.4, status="ok", login=None):
+def acct(number, *, usage=None, age=24.4, status="ok", login=None, disabled=None, threshold=None):
     if usage is None:
         usage = {"fiveHour": {"pct": 10.0}, "sevenDay": {"pct": 20.0, "willLastToReset": True}}
     row = {"number": number, "usageStatus": status, "usageAgeSeconds": age, "usage": usage,
            "email": "test@example.com", "organization": {"name": "Example Org", "id": "org-0001"}}
     if login:
         row["loginExpiresAt"] = login
+    if disabled is not None:
+        row["disabled"] = disabled
+    if threshold is not None:
+        row["threshold"] = threshold
     return row
 
 
@@ -88,6 +92,11 @@ READY_PAIR = [acct(1), acct(2)]
     pytest.param(READY_PAIR, "2", '{"since": 300}', 1, {"since": 300}, id="past-window-kept"),
     pytest.param(READY_PAIR, "9", '{"since": 300}', 2, {"since": 300}, id="missing-untouched"),
     pytest.param([acct(1), acct(2, age=9999)], "2", '{"since": 300}', 2, {"since": 300}, id="stale-untouched"),
+    pytest.param([acct(1), acct(2, disabled=True)], "2", '{"since": 300}', 0, None, id="disabled-clears"),
+    pytest.param([acct(1), acct(2, disabled=True, age=9999)], "2", '{"since": 300}', 0, None,
+                 id="disabled-and-stale-clears"),
+    pytest.param([acct(1), acct(2, disabled=False)], "2", '{"since": 300}', 1, {"since": 300},
+                 id="disabled-false-still-timed"),
 ])
 def test_return_on_time_state_table(tmp_path, capsys, accounts, number, before, code, after):
     path = tmp_path / "state" / "ready.json"
@@ -113,6 +122,13 @@ def test_return_on_time_counted_scoped_row_clears_stamp(tmp_path, capsys):
     assert code == 0 and "not ready" in out and not path.exists()
 
 
+def test_return_on_time_says_a_disabled_account_is_disabled(tmp_path, capsys):
+    path = tmp_path / "ready.json"
+    path.write_text('{"since": 300}')
+    code, out = probe(capsys, cswap(acct(1), acct(2, disabled=True)), "return-on-time", "2", "10", str(path))
+    assert (code, out.strip()) == (0, "account 2 is disabled")
+
+
 def test_on_account_reason_prints_whole_number(capsys):
     _, out = probe(capsys, cswap(acct(1)), "on-account", "1")
     assert out == "account 1 is active\n"
@@ -136,6 +152,17 @@ def test_on_account(capsys, number, code):
     pytest.param(acct(2, usage={}), {}, 0, "account 2 is ready", id="every-window-reset"),
     pytest.param(acct(2, age=9999), {}, 2, "read failed: account 2 usage is not fresh", id="stale"),
     pytest.param(acct(3), {}, 2, "account 2 is not listed", id="not-listed"),
+    pytest.param(acct(2, disabled=True), {}, 1, "account 2 is disabled", id="disabled"),
+    pytest.param(acct(2, disabled=True, age=9999), {}, 1, "account 2 is disabled", id="disabled-and-stale"),
+    pytest.param(acct(2, disabled=False), {}, 0, "account 2 is ready", id="disabled-false"),
+    pytest.param(acct(2, usage={"fiveHour": {"pct": 85.0}}, threshold=80), {}, 1, "account 2 is not ready",
+                 id="own-line-below-the-global"),
+    pytest.param(acct(2, usage={"fiveHour": {"pct": 95.0}}, threshold=97), {}, 0, "account 2 is ready",
+                 id="own-line-above-the-global"),
+    pytest.param(acct(2, usage=seven(85.0), threshold=80), {}, 1, "account 2 is not ready",
+                 id="own-line-holds-weekly-when-none-set"),
+    pytest.param(acct(2, usage=seven(85.0), threshold=80), {"weekly": "95"}, 0, "account 2 is ready",
+                 id="set-weekly-line-outranks-own-line"),
 ])
 def test_ready_reads_one_account_whichever_is_active(capsys, account, kwargs, code, reason):
     got, out = probe(capsys, cswap(acct(1), account, active=1, **kwargs), "ready", "2")
@@ -163,13 +190,35 @@ def test_ready_does_not_ask_which_account_is_active(capsys):
     ((acct(1, usage=scoped_usage(99.0, "Fable")),), {"model": "other"}, 0),
     ((acct(1, usage=scoped_usage(90.0)),), {"model": "fable"}, 1),
     ((acct(1, status="stale"),), {}, 1),
+    ((acct(1, usage=SPENT), acct(2, disabled=True)), {}, 1),
+    ((acct(1, usage=SPENT), acct(2, disabled=True, age=9999)), {}, 1),
+    ((acct(1, disabled=True), acct(2, disabled=True)), {}, 1),
+    ((acct(1, disabled=True), acct(2)), {}, 0),
+    ((acct(1, usage=SPENT), acct(2, age=9999), acct(3, disabled=True)), {}, 2),
+    ((acct(1, usage={"fiveHour": {"pct": 85.0}}, threshold=80),), {}, 1),
 ], ids=["one-ready", "all-spent", "stale-none-ready", "no-five-hour-row", "equal-to-line",
         "weekly-line-judges", "weekly-line-clears", "none-weekly-uses-five-hour", "none-weekly-clears",
         "model-none-ignores-scoped", "model-all-counts-scoped", "model-name-counts-scoped",
-        "model-other-ignores-scoped", "scoped-equal-to-weekly-not-ready", "status-not-ok-not-ready"])
+        "model-other-ignores-scoped", "scoped-equal-to-weekly-not-ready", "status-not-ok-not-ready",
+        "only-room-is-disabled", "stale-disabled-is-not-a-failed-read", "every-account-disabled",
+        "enabled-one-ready", "stale-enabled-still-a-failed-read", "own-line-judges"])
 def test_capacity(capsys, accounts, kwargs, code):
     got, _ = probe(capsys, cswap(*accounts, **kwargs), "capacity")
     assert got == code
+
+
+def test_capacity_names_the_enabled_account_and_never_a_disabled_one(capsys):
+    code, out = probe(capsys, cswap(acct(1, disabled=True), acct(2)), "capacity")
+    assert (code, out.strip()) == (0, "account 2 is ready")
+    code, out = probe(capsys, cswap(acct(1, usage=SPENT), acct(2, disabled=True)), "capacity")
+    assert (code, out.strip()) == (1, "no enabled account is ready")
+
+
+def test_line_option_outranks_an_account_own_line(capsys):
+    fake = cswap(acct(1), acct(2, usage={"fiveHour": {"pct": 85.0}}, threshold=80))
+    code, _ = probe(capsys, fake, "ready", "2", "--line", "90")
+    assert code == 0
+    assert not any(tuple(argv[1:]) == THRESHOLD for argv, _ in fake.calls)
 
 
 def test_models_option_replaces_config_read(capsys):
@@ -199,7 +248,13 @@ def test_max_age_decides_freshness(capsys, max_age, code):
     ([acct(1, login="2026-12-28T00:00:00Z")], 1),
     ([acct(1, login="next tuesday")], 2),
     ([acct(1)], 0),
-], ids=["all-fine", "status-not-ok", "login-inside-window", "login-unparseable", "no-login-passes"])
+    ([acct(1), acct(2, status="stale", disabled=True)], 0),
+    ([acct(1), acct(2, login="2026-12-28T00:00:00Z", disabled=True)], 0),
+    ([acct(1), acct(2, login="next tuesday", disabled=True)], 0),
+    ([acct(1), acct(2, status="stale", disabled=False)], 1),
+], ids=["all-fine", "status-not-ok", "login-inside-window", "login-unparseable", "no-login-passes",
+        "disabled-status-not-judged", "disabled-login-not-judged", "disabled-login-not-parsed",
+        "disabled-false-is-judged"])
 def test_healthy(capsys, accounts, code):
     got, _ = probe(capsys, cswap(*accounts), "healthy", "7", now=NOW_DATE)
     assert got == code
@@ -231,6 +286,8 @@ READ_FAILURES = [
     pytest.param((0, json.dumps({"schemaVersion": 1, "activeAccountNumber": 1, "accounts": {}})),
                  id="accounts-not-list"),
     pytest.param((0, BOOL_PCT), id="bool-pct"),
+    pytest.param((0, listing(acct(1, disabled="yes"))), id="disabled-not-a-bool"),
+    pytest.param((0, listing(acct(1, threshold="80"))), id="own-line-not-a-number"),
 ]
 
 

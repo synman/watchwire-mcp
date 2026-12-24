@@ -5,17 +5,21 @@ Usage: python3 pusher/probes/account_probes.py SUBCOMMAND [ARGS] [--cswap PATH] 
        [--models TEXT] [--max-age SECONDS]
 
   on-account N                          healthy when account N is the active account
-  ready N                               healthy when account N has fresh usage under every line that counts
+  ready N                               healthy when account N is enabled with fresh usage under every line
+                                        that counts
   return-on-time N MINUTES STATE_PATH   healthy unless account N stayed ready and unactivated over MINUTES
-  capacity                              healthy when at least one fresh account is ready
-  healthy DAYS                          unhealthy when a usage status is not ok or a login expires within DAYS
+  capacity                              healthy when at least one enabled, fresh account is ready
+  healthy DAYS                          unhealthy when an enabled account's usage status is not ok or its login
+                                        expires within DAYS
   will-last [SCOPED_NAME]               unhealthy when the active account's weekly (or named scoped) window
                                         will not last to its reset
 
 Exit: 0 healthy, 1 unhealthy, 2 usage error or failed read; one reason line on stdout, accounts named by number.
---line and --weekly-line default to the autoswitch thresholds (weekly falls back to the 5 hour line). --models
-names the per-model scoped rows that count against the weekly line, comma separated, or "all"; it defaults to
-the autoswitch.model setting. --max-age defaults to 1800 seconds.
+An account the switcher holds out of rotation (its row says "disabled") is never ready and never counted.
+--line defaults to the account's own threshold when its row carries one, else to autoswitch.threshold.
+--weekly-line defaults to autoswitch.weeklyThreshold, and to the 5 hour line when that is unset. --models names
+the per-model scoped rows that count against the weekly line, comma separated, or "all"; it defaults to the
+autoswitch.model setting. --max-age defaults to 1800 seconds.
 """
 
 import datetime
@@ -108,6 +112,10 @@ def _list(run, cswap):
     for account in data["accounts"]:
         if not isinstance(account, dict):
             raise ReadFailed("read failed: an account is not an object")
+        if not isinstance(account.get("disabled", False), bool):
+            raise ReadFailed("read failed: disabled is not true or false")
+        if "threshold" in account and not _is_num(account["threshold"]):
+            raise ReadFailed("read failed: an account threshold is not a number")
         usage = account.get("usage")
         if isinstance(usage, dict):
             scoped = usage.get("scoped") or []
@@ -138,7 +146,18 @@ def _fresh(account, max_age):
     return _is_num(age) and age <= max_age and isinstance(account.get("usage"), dict)
 
 
-def _ready(account, line, weekly, models):
+def _disabled(account):
+    return account.get("disabled") is True
+
+
+def _ready(account, lines):
+    # The engine's own rule: an account's threshold replaces the global one, and with no weekly line set that
+    # line holds for every window.
+    line, default, weekly, models = lines
+    if line is None:
+        line = account.get("threshold", default)
+    if weekly is None:
+        weekly = line
     usage = account["usage"]
     five, seven = usage.get("fiveHour"), usage.get("sevenDay")
     counted = [row for row in usage.get("scoped") or []
@@ -167,17 +186,21 @@ def _model_set(text):
 
 
 def _lines(run, cswap, given):
-    line = given.get("line") or _config_number(_run(run, [cswap, "config", "get", "autoswitch.threshold"]))
+    """(line, default, weekly, models): line is the --line value or None, default is autoswitch.threshold for an
+    account with no threshold of its own, and weekly is None when no weekly line is set."""
+    default = None
+    if "line" not in given:
+        default = _config_number(_run(run, [cswap, "config", "get", "autoswitch.threshold"]))
     if "weekly_line" in given:
         weekly = given["weekly_line"]
     else:
         text = _run(run, [cswap, "config", "get", "autoswitch.weeklyThreshold"]).strip()
-        weekly = line if text in ("", "(none)") else _config_number(text)
+        weekly = None if text in ("", "(none)") else _config_number(text)
     if "models" in given:
         models = _model_set(given["models"])
     else:
         models = _model_set(_run(run, [cswap, "config", "get", "autoswitch.model"]))
-    return line, weekly, models
+    return given.get("line"), default, weekly, models
 
 
 def _read_stamp(path):
@@ -218,23 +241,27 @@ def on_account(data, number):
 
 def ready(data, run, cswap, given, max_age, number):
     account = _find(data["accounts"], number)
+    if _disabled(account):
+        return UNHEALTHY, f"account {number} is disabled"
     if not _fresh(account, max_age):
         raise ReadFailed(f"read failed: account {number} usage is not fresh")
-    line, weekly, models = _lines(run, cswap, given)
-    if _ready(account, line, weekly, models):
+    if _ready(account, _lines(run, cswap, given)):
         return HEALTHY, f"account {number} is ready"
     return UNHEALTHY, f"account {number} is not ready"
 
 
 def return_on_time(data, run, cswap, given, max_age, number, minutes, path, clock):
     account = _find(data["accounts"], number)
+    if _disabled(account):
+        # The engine never returns to a slot held out of rotation, so there is no return to time.
+        _clear_stamp(path)
+        return HEALTHY, f"account {number} is disabled"
     if not _fresh(account, max_age):
         raise ReadFailed(f"read failed: account {number} usage is not fresh")
     if _active(data) == number:
         _clear_stamp(path)
         return HEALTHY, f"account {number} is active"
-    line, weekly, models = _lines(run, cswap, given)
-    if not _ready(account, line, weekly, models):
+    if not _ready(account, _lines(run, cswap, given)):
         _clear_stamp(path)
         return HEALTHY, f"account {number} is not ready"
     now = clock()
@@ -251,14 +278,15 @@ def capacity(data, run, cswap, given, max_age):
     accounts = data["accounts"]
     if not accounts:
         raise ReadFailed("read failed: no accounts listed")
-    line, weekly, models = _lines(run, cswap, given)
-    fresh = [account for account in accounts if _fresh(account, max_age)]
+    lines = _lines(run, cswap, given)
+    enabled = [account for account in accounts if not _disabled(account)]
+    fresh = [account for account in enabled if _fresh(account, max_age)]
     for account in fresh:
-        if _ready(account, line, weekly, models):
+        if _ready(account, lines):
             return HEALTHY, f"account {account.get('number')} is ready"
-    if len(fresh) < len(accounts):
+    if len(fresh) < len(enabled):
         raise ReadFailed("read failed: no fresh account is ready and some usage is stale")
-    return UNHEALTHY, "no account is ready"
+    return UNHEALTHY, "no enabled account is ready"
 
 
 def _login_epoch(text):
@@ -276,14 +304,16 @@ def _login_epoch(text):
 
 def healthy(data, days, now):
     # Every login is parsed before any verdict, so an unreadable login is a read failure in any position.
-    checked = [(account, _login_epoch(account.get("loginExpiresAt"))) for account in data["accounts"]]
+    # A disabled account is out of rotation: neither its usage status nor its login is judged until it is enabled.
+    checked = [(account, _login_epoch(account.get("loginExpiresAt"))) for account in data["accounts"]
+               if not _disabled(account)]
     for account, expires in checked:
         number = account.get("number")
         if account.get("usageStatus") != "ok":
             return UNHEALTHY, f"account {number} usage status is not ok"
         if expires is not None and expires < now + days * 86400:
             return UNHEALTHY, f"account {number} login expires within {days:g} days"
-    return HEALTHY, "usage ok and logins current on every account"
+    return HEALTHY, "usage ok and logins current on every enabled account"
 
 
 def will_last(data, max_age, name):

@@ -43,17 +43,17 @@ Pick only the wakes you will act on. A node that leaves its main account at the 
 The script is `pusher/probes/account_probes.py`. It needs Python 3.10 or newer and the `cswap` command. Each run makes one "cswap list --json" read and prints one reason line. That line names accounts by number only.
 
 - on-account N: healthy while account N is the active one.
-- `ready` N: healthy while account N has fresh usage and is ready, whichever account is active.
-- return-on-time N MINUTES STATE_PATH: unhealthy once account N has read ready for over MINUTES and is still not active. It keeps one small stamp file at STATE_PATH.
-- `capacity`: healthy while at least one account with fresh usage is ready.
-- `healthy` DAYS: unhealthy when an account's usage status is not ok, or a login ends within DAYS.
+- `ready` N: healthy while account N is enabled, has fresh usage and is ready, whichever account is active. A disabled account reads unhealthy, and its reason line says it is disabled.
+- return-on-time N MINUTES STATE_PATH: unhealthy once account N has read ready for over MINUTES and is still not active. It keeps one small stamp file at STATE_PATH. A disabled account N reads healthy: the engine never returns to it.
+- `capacity`: healthy while at least one enabled account with fresh usage is ready. A disabled account is never counted as room.
+- `healthy` DAYS: unhealthy when an enabled account's usage status is not ok, or its login ends within DAYS. A disabled account is not judged until it is enabled again.
 - will-last, with an optional window name: unhealthy when the active account's weekly window is set to run out before it resets. With a name, it reads that per-model window instead.
 
-Ready means the usage status is ok and every window the engine counts is under its line. The windows are the 5 hour one, the weekly one, and each per-model weekly window the engine's model setting names.
+Ready means the usage status is ok and every window the engine counts is under its line. The windows are the 5 hour one, the weekly one, and each per-model weekly window the engine's model setting names. An account the switcher holds out of rotation is disabled. The engine skips it, so the probes never read it as ready.
 
-The probes read the lines and the model setting from the engine's own settings. Four options override them:
+The probes read the lines and the model setting from the engine's own settings. An account with its own switch-away point is judged against that point, as the engine does. Four options override them:
 
-- "--line" sets the 5 hour line. It sets the weekly line too when the engine has none of its own. "--weekly-line" sets the line for every weekly window.
+- "--line" sets the 5 hour line for every account, over any account's own point. It sets the weekly line too when the engine has none of its own. "--weekly-line" sets the line for every weekly window.
 - "--models" names the per-model windows to count. Give "all" for every one.
 - "--max-age" sets how old a usage reading may be, in seconds. The default is 1800.
 
@@ -63,7 +63,7 @@ Exit 0 is healthy. Exit 1 is unhealthy. Exit 2 is a failed read or a bad argumen
 
 - On each node, add an on-account probe and a `ready` probe for every account number.
 - Give each node one watch that holds those checks. Name the checks alike on every node, such as acct-1-active and acct-1-ready.
-- `watch_now` on a node's watch is the view: its up list and its down list. An active check that is up is the account in use. A ready check that is up has room.
+- `watch_now` on a node's watch is the view: its up list and its down list. An active check that is up is the account in use. A ready check that is up has room. A disabled account's ready check is down.
 - `watch_list` for the owner finds each node's watch. One instance shows only the nodes it serves.
 - The view holds no number. Percentages stay on the node: read them there.
 - These checks wake on every flip, so own the view only if those wakes are worth a turn. Say in `instructions` that a flip needs no action.
@@ -99,7 +99,7 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 
 - on-account down: the node is on another account. That is normal while the main one is full.
 - return-on-time down: the main account has room and the node is not on it. Read the reason line, then the engine's log. Tell the operator what you read. Do not switch.
-- `capacity` down: every account is at its line. Tell a person. No agent can add room.
+- `capacity` down: the reason line reads "no enabled account is ready". Every enabled account is at its line. Tell the operator. No agent can add room.
 - `healthy` down: the reason line names the account number. A login that is ending needs the operator to sign in again.
 - will-last down: the account in use will not reach its reset. Tell the operator before the work stops.
 - The engine's `process` check down: the engine is not running. This is the one case where a hand switch may be asked for.
@@ -109,8 +109,8 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 
 - A failed read and an unhealthy probe both show false. Only a hand run tells them apart.
 - Ready means under the line. The engine may still hold: it rests after a switch, and it will not move for a small gain. That hold is not a fault.
-- An account with its own switch-away point is still judged against the global line. Pass "--line" in that probe's argv to match it, and "--weekly-line" beside it to hold the weekly line where it was.
+- A disabled account never has room, however low its usage reads. Run "cswap list --json" by hand to see which rows say disabled.
 - A window that has reset has no row at all. The probes read a missing row as ready.
 - A probe must end within the pusher's run limit of 10 seconds, or it reads false. A slow account read can pass that, so time the argv by hand.
-- A wake reaches only the watch's owner. An owner on the same node may have no account left to run on. Own the `capacity` watch from a session on another node, or name a person in `instructions`.
+- A wake reaches only the watch's owner. An owner on the same node may have no account left to run on. Own the `capacity` watch from a session on another node, or say in `instructions` that the operator must be told.
 - The stamp file for return-on-time holds one time and nothing else. Delete it only to start the wait again.
