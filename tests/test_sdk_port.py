@@ -202,6 +202,14 @@ def test_a_tool_crash_is_logged_by_type_only_on_both_sdks(live, monkeypatch, deb
                    for record in caplog.records), "the SDK's own crash line must have been reached and withheld"
 
 
+def test_an_argument_of_the_wrong_type_never_reaches_the_log(live, debug_logging):
+    # On 1.x the reply echoes the bad value back to the caller who sent it. The log must not hold it.
+    call_over_http(live, "watch_list", {"owner": ["ARGMARK7"]})
+    lines = [logging.Formatter().format(record) for record in debug_logging.records]
+    assert not any("ARGMARK7" in line for line in lines), lines
+    assert any("tool watch_list failed error=" in line for line in lines), "the call must have reached the tool layer"
+
+
 def test_a_tokenless_request_leaves_no_line_holding_its_query(store, monkeypatch, caplog, capfd):
     # Started with the service's own web server settings, at INFO as the service runs.
     import urllib.error
@@ -404,7 +412,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.3.13"
+    assert sdk_names.server_version(mcp) == "0.3.14"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]

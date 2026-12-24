@@ -685,7 +685,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.3.13"
+    assert sdk_names.server_version(mcp) == "0.3.14"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -1354,6 +1354,17 @@ def test_deliver_declared_over_65536_is_413_and_body_never_read(store, monkeypat
     status, reads = asgi_deliver(app, [(b"content-length", b"70000")], [b"x" * 70000])
     assert status == 413
     assert reads == 0
+
+
+def test_deliver_with_the_shared_tokenless_count_full_is_503_not_500(store, monkeypatch):
+    # The relay bearer is not the admin bearer, so the relay's request counts as one with no bearer.
+    monkeypatch.setenv("WATCHWIRE_AGENT_URL", AGENT_URL)
+    monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", WATCH_HOST)
+    gate = server.AdminTokenGate(TOKEN_HASH)
+    app = server.build_http_app(server.build_server(store), gate, RELAY_HASH)
+    gate.tokenless_held = server.TOKENLESS_MAX_HELD
+    status, _ = asgi_deliver(app, [], [b"{}"])
+    assert status == 503
 
 
 def test_deliver_chunked_over_65536_is_413(store, monkeypatch):

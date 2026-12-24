@@ -10,8 +10,9 @@ default, with one WARNING line on stderr, and the run goes on:
 
 The live log keeps its inode and mode. It is read in 1 MiB chunks, copied, and only then truncated to
 length 0 through the same handle, so a service that holds it open in append mode writes its next line
-at the start of the empty file. Lines written between the read and the truncate are lost: the window is
-one copy of the file.
+at the start of the empty file. Lines written between the last read and the truncate are lost. That window is
+the time to compress and sync the copy, so a busy service loses some lines at each rotation and never
+writes one twice.
 
 10 MiB is the size at which a run rotates, checked each time the script runs. It is not a hard limit:
 between runs the live log grows as fast as the service writes, and a rotated file holds all of it.

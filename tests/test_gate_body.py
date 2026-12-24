@@ -278,3 +278,125 @@ def test_after_a_cut_on_another_path_nothing_more_is_read(monkeypatch):
 
     asyncio.run(gate.middleware(app, "/mcp")({"type": "http", "method": "POST", "path": "/mcp/", "headers": []}, receive, send))
     assert kinds == ["http.request"] + ["http.disconnect"] * 3 and len(chunks) == 5
+
+
+def cut_on_another_path(gate, receive):
+    """Drive a request with no bearer on another path into an app that answers a lost client the way a web
+    framework's error layer does: it sends 500, then raises. Returns the response starts the client got."""
+    starts = []
+
+    async def app(app_scope, app_receive, app_send):
+        while True:
+            message = await app_receive()
+            if message["type"] == "http.disconnect":
+                await app_send({"type": "http.response.start", "status": 500, "headers": []})
+                await app_send({"type": "http.response.body", "body": b"Internal Server Error"})
+                raise RuntimeError("client went away")
+            if not message.get("more_body"):
+                await app_send({"type": "http.response.start", "status": 200, "headers": []})
+                await app_send({"type": "http.response.body", "body": b"ok"})
+                return
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            starts.append((message["status"], dict(message["headers"])))
+
+    wrapped = gate.middleware(app, "/mcp")
+    asyncio.run(wrapped({"type": "http", "method": "POST", "path": "/whisper/deliver", "headers": []}, receive, send))
+    return starts
+
+
+def test_a_full_shared_count_on_another_path_is_503_from_the_layer_not_the_apps_500(monkeypatch):
+    monkeypatch.setattr(server, "TOKENLESS_MAX_HELD", 100)
+    gate = server.AdminTokenGate(GATE._token_hash)
+    gate.tokenless_held = 100
+
+    async def receive():
+        return {"type": "http.request", "body": b"x" * 10, "more_body": False}
+
+    [(status, headers)] = cut_on_another_path(gate, receive)
+    assert status == 503 and headers[b"retry-after"] == b"5"
+    assert gate.tokenless_held == 100, "it gives back only what it added, which is nothing"
+
+
+def test_a_body_past_the_cap_on_another_path_is_413_from_the_layer():
+    gate = server.AdminTokenGate(GATE._token_hash)
+    chunks = [b"x" * CAP, b"x"]
+
+    async def receive():
+        return {"type": "http.request", "body": chunks.pop(), "more_body": True}
+
+    assert [status for status, _ in cut_on_another_path(gate, receive)] == [413]
+    assert gate.tokenless_held == 0
+
+
+def test_a_slow_body_on_another_path_is_408_from_the_layer_with_the_connection_closed(monkeypatch):
+    monkeypatch.setattr(server, "TOKENLESS_BODY_SECONDS", 0.05)
+    gate = server.AdminTokenGate(GATE._token_hash)
+
+    async def never():
+        await asyncio.sleep(30)
+
+    [(status, headers)] = cut_on_another_path(gate, never)
+    assert status == 408 and headers[b"connection"] == b"close"
+
+
+def test_a_good_request_on_another_path_keeps_the_apps_own_answer():
+    gate = server.AdminTokenGate(GATE._token_hash)
+
+    async def receive():
+        return {"type": "http.request", "body": b"ok", "more_body": False}
+
+    assert [status for status, _ in cut_on_another_path(gate, receive)] == [200]
+
+
+def test_an_app_error_with_no_cut_still_reaches_the_caller_of_the_layer():
+    gate = server.AdminTokenGate(GATE._token_hash)
+
+    async def client_left():
+        return {"type": "http.disconnect"}
+
+    with pytest.raises(RuntimeError):
+        cut_on_another_path(gate, client_left)
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/whisper/deliver"])
+def test_a_reply_nobody_reads_gives_its_share_back_within_the_reply_time(monkeypatch, caplog, path):
+    monkeypatch.setattr(server, "TOKENLESS_BODY_SECONDS", 0.05)
+    monkeypatch.setattr(server, "TOKENLESS_REPLY_SECONDS", 0.1)
+    gate = server.AdminTokenGate(GATE._token_hash)
+    during = []
+
+    async def app(app_scope, app_receive, app_send):
+        await app_receive()
+        during.append(gate.tokenless_held)
+        await asyncio.sleep(30)  # a reply held up by a client that never reads
+
+    async def receive():
+        return {"type": "http.request", "body": b"x" * 500, "more_body": False}
+
+    async def send(message):
+        pass
+
+    async def one():
+        wrapped = gate.middleware(app, "/mcp")
+        await asyncio.wait_for(wrapped({"type": "http", "method": "POST", "path": path, "headers": []}, receive, send), 5)
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(one())
+    assert during == [500] and gate.tokenless_held == 0
+    assert any("tokenless reply cut off" in record.getMessage() for record in caplog.records)
+
+
+def test_the_body_time_covers_the_whole_body_not_each_chunk(monkeypatch):
+    # Ten chunks 0.05 s apart take 0.5 s. Each one beats a 0.2 s limit; the whole body does not.
+    monkeypatch.setattr(server, "TOKENLESS_BODY_SECONDS", 0.2)
+    left = [10]
+
+    async def drip():
+        await asyncio.sleep(0.05)
+        left[0] -= 1
+        return {"type": "http.request", "body": b"x", "more_body": left[0] > 0}
+
+    status, headers, _, passed = run([], receive=drip)
+    assert status == 408 and passed == []

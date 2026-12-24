@@ -243,6 +243,7 @@ def _check_process_target(target, store):
 UVICORN_LOGGING = {"log_level": "info", "access_log": False}
 TOKENLESS_MAX_BODY = 1024 * 1024
 TOKENLESS_BODY_SECONDS = 30.0
+TOKENLESS_REPLY_SECONDS = 30.0  # for the reply to be fully sent, once the body is whole
 # All such bodies the layer holds at one moment, over every connection. One caller can open many.
 TOKENLESS_MAX_HELD = 8 * 1024 * 1024
 BODY_TOO_LARGE = 413
@@ -322,17 +323,35 @@ class AdminTokenGate:
     async def _pass_capped(self, app, scope, receive, send):
         """Pass a request with no valid bearer on any other path or method, under the same three bounds:
         at most TOKENLESS_MAX_BODY bytes of body, TOKENLESS_BODY_SECONDS to send it, and its bytes added
-        to the shared count until it ends. Past any bound the app is told the client went away."""
+        to the shared count until it ends. Past any bound the app is told the client went away, and this
+        layer answers in its place: 413 past the size, 503 when the shared count is full, 408 past the time.
+        The app's own answer to that cut, and any error it raises on it, are dropped. The whole exchange,
+        body and reply, must end within TOKENLESS_BODY_SECONDS plus TOKENLESS_REPLY_SECONDS."""
+        from starlette.responses import Response
+
         taken = held = 0
-        whole = stopped = False
+        whole = stopped = started = False
         deadline = time.monotonic() + TOKENLESS_BODY_SECONDS
         gone = {"type": "http.disconnect"}
+        answers = {"size": Response("Request body too large", status_code=413),
+                   "held": Response("Too many requests without a bearer", status_code=503,
+                                    headers={"Retry-After": str(TOKENLESS_RETRY_SECONDS)}),
+                   "slow": Response("Request body not received in time", status_code=408,
+                                    headers={"Connection": "close"})}
 
         def cut(why):
             nonlocal stopped
-            stopped = True
-            log.warning("tokenless body cut off path_is_mcp=false why=%s", why)
+            if not stopped:
+                log.warning("tokenless body cut off path_is_mcp=false why=%s", why)
+            stopped = why
             return gone
+
+        async def answered(message):
+            nonlocal started
+            if stopped and not started:
+                return
+            started = True
+            await send(message)
 
         async def counted():
             nonlocal taken, held, whole
@@ -358,9 +377,17 @@ class AdminTokenGate:
             return message
 
         try:
-            await app(scope, counted, send)
+            await asyncio.wait_for(app(scope, counted, answered), TOKENLESS_BODY_SECONDS + TOKENLESS_REPLY_SECONDS)
+        except asyncio.TimeoutError:
+            # A caller that never reads its reply would keep its share of the shared count for as long as it liked.
+            log.warning("tokenless reply cut off path_is_mcp=false why=slow")
+        except Exception:
+            if not stopped:
+                raise
         finally:
             self.tokenless_held -= held
+        if stopped and not started:
+            await answers[stopped](scope, receive, send)
 
     async def _answer_or_pass(self, app, scope, receive, send, held):
         """Answer a tools/call that has no valid bearer with HTTP 403, and pass anything else on.
@@ -410,7 +437,11 @@ class AdminTokenGate:
                 return {"type": "http.request", "body": body, "more_body": False}
             return await receive()
 
-        await app(scope, replay, send)
+        try:
+            await asyncio.wait_for(app(scope, replay, send), TOKENLESS_REPLY_SECONDS)
+        except asyncio.TimeoutError:
+            # A caller that never reads its reply would keep its share of the shared count for as long as it liked.
+            log.warning("tokenless reply cut off path_is_mcp=true why=slow")
 
     def middleware(self, app, mcp_path="/mcp"):
         async def wrapped(scope, receive, send):
@@ -476,7 +507,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.13", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.14", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
