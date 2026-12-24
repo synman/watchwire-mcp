@@ -9,8 +9,7 @@ description: How to add, change and read watchwire watches, and how to act on th
 
 - Load it before `watch_add` for a process, chat or timer watch.
 - Load it when a watchwire wake arrives.
-- For an mcp, azure or http_probe watch, load the predicate-watches skill too.
-- For a ticket, pull request, mailbox, topic, run or certificate watch, load the record-watches skill too.
+- For an mcp, azure or http_probe watch, load the predicate-watches skill too. For any source below except process, chat, timer and those three, load the record-watches skill too.
 - For a node's Claude accounts, load the claude-accounts skill too.
 - Call `watch_sources` first. It lists the sources this instance serves.
 - Use a watch instead of polling the source yourself.
@@ -58,7 +57,7 @@ Trap: `json_above` never wakes for a value it cannot read. A missing file, key, 
 
 Paths start with `~/` and hold no `..` segment. `changed` and `json_above` paths hold no `**`, and at most 2 wildcard parts. Secret folders such as `.ssh`, and key or credential files, are refused. `heartbeat_file` and `log_match` read one literal path: a wildcard there never matches.
 
-Trap: a `changed` check wakes once. It then stays false until the pusher restarts and takes a new baseline.
+Trap: a `changed` check stays false while its files differ from the baseline. An edited file never returns to it, so the check wakes once, until a pusher restart takes a new baseline. A file added and then removed does return to it, and the next change wakes again.
 
 The node needs a pusher that runs these checks. Without one, no stale wake fires. Confirm with the node's owner that the pusher runs.
 
@@ -81,7 +80,9 @@ Preview with `watch_add` and no `confirmed`, then add with `confirmed` true. `wa
 - If you post in the chat you watch, name your own tag in `skip_openings`. A tag without a hyphen is not caught otherwise.
 - The service does not know which posts are yours. Your own post wakes you unless `skip_openings` or the agent rule passes it over.
 - The same text in one chat within 30 minutes wakes once. Text under 6 characters always wakes.
-- One read takes 20 posts. More adds a "CAPPED" line: read the chat itself from that point.
+- `max_messages` sets how many posts one read takes: 20 by default, 200 at most. A read that fills it, or is cut short, adds a "CAPPED" line: read the chat itself from that point. `poll_seconds` sets how often the chat is read: 60 by default, from 15 to 86400.
+- `include_system` true adds a "MEMBER <watch-id> id=<id> ts=<time> type=<type> :: <text>" line when a member is added, removed, joins or leaves.
+- `flags` is a list of up to 20 rules. A rule has a `label` and may have `sender` and `text` regexes. A post that wakes you and fits one also adds a "FLAG <label> <watch-id> id=<id>" line. With `not_self` true, a rule passes over posts by the up to 50 user ids in `operator_ids`.
 
 ## Timers
 
@@ -118,6 +119,8 @@ Process lines:
 
 Other lines:
 
+- "NEW <watch-id> id=<id> ts=<time> type=<type> from=<sender> :: <text>": a post in a chat you watch.
+- "NEW <watch-id> src=timer :: Timer tick <n>; next at <time>": a timer tick. It also says how late it is, how many ticks were missed or held, and "last one, this timer is done" on the last.
 - "NEW <watch-id> src=<source> :: <line>": a change from any other source. The predicate-watches and record-watches skills list each source's lines.
 - "EXPIRED <watch-id>": the watch's `days` ran out. The watch is closed.
 - "CLOSED <watch-id>": the watch ended. Either it was a `once` watch and this was its first wake, or the record it watched closed.

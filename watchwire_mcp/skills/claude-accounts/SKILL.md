@@ -40,7 +40,7 @@ Pick only the wakes you will act on. A node that leaves its main account at the 
 
 ## The account probes
 
-The script is `pusher/probes/account_probes.py`. It needs only Python. Each run makes one "cswap list --json" read and prints one reason line. That line names accounts by number only.
+The script is `pusher/probes/account_probes.py`. It needs Python 3.10 or newer and the `cswap` command. Each run makes one "cswap list --json" read and prints one reason line. That line names accounts by number only.
 
 - on-account N: healthy while account N is the active one.
 - return-on-time N MINUTES STATE_PATH: unhealthy once account N has read ready for over MINUTES and is still not active. It keeps one small stamp file at STATE_PATH.
@@ -52,7 +52,7 @@ Ready means the usage status is ok and every window the engine counts is under i
 
 The probes read the lines and the model setting from the engine's own settings. Four options override them:
 
-- "--line" sets the 5 hour line. "--weekly-line" sets the line for every weekly window.
+- "--line" sets the 5 hour line. It sets the weekly line too when the engine has none of its own. "--weekly-line" sets the line for every weekly window.
 - "--models" names the per-model windows to count. Give "all" for every one.
 - "--max-age" sets how old a usage reading may be, in seconds. The default is 1800.
 
@@ -99,8 +99,8 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 
 - A failed read and an unhealthy probe both show false. Only a hand run tells them apart.
 - Ready means under the line. The engine may still hold: it rests after a switch, and it will not move for a small gain. That hold is not a fault.
-- An account with its own switch-away point is still judged against the global line. Pass "--line" in that probe's argv to match it.
+- An account with its own switch-away point is still judged against the global line. Pass "--line" in that probe's argv to match it, and "--weekly-line" beside it to hold the weekly line where it was.
 - A window that has reset has no row at all. The probes read a missing row as ready.
-- A probe must end within the pusher's run limit, or it reads false. These probes take under a second.
+- A probe must end within the pusher's run limit of 10 seconds, or it reads false. A slow account read can pass that, so time the argv by hand.
 - A wake reaches only the watch's owner. An owner on the same node may have no account left to run on. Own the `capacity` watch from a session on another node, or name a person in `instructions`.
 - The stamp file for return-on-time holds one time and nothing else. Delete it only to start the wait again.

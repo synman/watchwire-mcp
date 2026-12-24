@@ -47,9 +47,9 @@ description: How to build mcp, azure and http_probe watches that read a value on
 - Give exactly one of `json_path` or `pattern`. `json_path` is a dot path, and a digit segment indexes a list. `pattern` is a regex. Its group 1 is read if present, else the whole match.
 - Optional `auth` of `basic` works only over https, to the configured host.
 - Any non-2xx answer, timeout, refused connection or redirect counts as unreachable. Redirects are never followed.
-- A good poll followed by a failed one wakes "unreachable". The next 2xx answer wakes "reachable again".
+- A good poll followed by a failed one wakes "<url> unreachable". The next 2xx answer wakes "<url> reachable again".
 - "reachable again" says only that the poll got a 2xx answer. It does not check the predicate.
-- The predicate wakes only when its truth changes: "now <op> <value> (value X)", or "no longer <op> <value>". A changed value with the same truth is silent.
+- The predicate wakes only when its truth changes: "<url> now <op> <value> (value <read>)", or "<url> no longer <op> <value>". A changed value with the same truth is silent.
 - Polls no faster than every 60 seconds. A regex runs in a child process killed after 2 seconds. A timeout reads as no match.
 
 ## Predicates for mcp and azure
@@ -73,7 +73,9 @@ All but `changes` wake when they start to hold and when they stop.
 
 ## When a wake arrives
 
-Each line starts "NEW <watch-id> src=mcp :: " or "NEW <watch-id> src=azure :: ", then one of these:
+An http_probe line starts "NEW <watch-id> src=http_probe :: ", then one of the four texts quoted in its section above.
+
+An mcp or azure line starts "NEW <watch-id> src=mcp :: " or "NEW <watch-id> src=azure :: ", then one of these:
 
 - "MCP call <server>/<tool>: now <predicate>, value <value>"
 - "MCP call <server>/<tool>: no longer <predicate>, value <value>"

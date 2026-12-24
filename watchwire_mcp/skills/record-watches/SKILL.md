@@ -1,6 +1,6 @@
 ---
 name: record-watches
-description: Target keys, wake lines and traps for watches on a record someone else changes, such as a ticket, pull request, topic, mailbox, run or certificate. Load before watch_add for one and when its wake arrives.
+description: Target keys, wake lines and traps for the 13 sources that watch a record someone else changes, such as tickets, approvals, pull requests, topics, mail, pipeline runs, crash issues, guest presence, smoke packs and certificates. Load before watch_add for one and when its wake arrives.
 ---
 
 # Watching a record

@@ -131,6 +131,26 @@ def test_every_backticked_name_and_phrase_exists_in_the_serving_source(name):
     assert missing == []
 
 
+# Quoted texts the code builds from parts, so no one string in the source holds them whole.
+ASSEMBLED = ("cswap list --json", "list-", "get-", "https://management.azure.com", "[cut: N more characters]",
+             "more new ... than one read shows",
+             "Mail search full: over 100 messages since the last read, older ones may be missed")
+
+
+@each_skill
+def test_every_quoted_line_is_made_of_text_in_the_serving_source(name):
+    """A skill quotes wake lines and refusals in double quotes, with <name> where a value goes. Each piece of
+    fixed text of 4 characters or more between the values must be somewhere in the code, so an invented phrase
+    fails here. It checks the pieces, not their order, so it does not prove a whole line."""
+    body = re.sub(r"```.*?```", "", skill_text(name).split("\n---\n", 1)[1], flags=re.S)
+    quotes = [quote for quote in re.findall(r'"([^"\n]+)"', body) if quote not in ASSEMBLED]
+    assert len(quotes) >= 10, len(quotes)
+    source = serving_source()
+    pieces = [(quote, piece.strip(" .,;:")) for quote in quotes
+              for piece in re.split(r"<[^>]+>| :: |; |src=[a-z_]+", quote)]
+    assert [(quote, piece) for quote, piece in pieces if len(piece) >= 4 and piece not in source] == []
+
+
 def test_every_check_kind_and_source_is_named_in_the_skill():
     text = skill_text()
     assert [kind for kind in checks.KINDS if "`%s`" % kind not in text] == []
@@ -160,6 +180,11 @@ def test_the_skill_is_short_and_names_no_private_fact(name):
     described = [line for line in lines[1:3] if line.startswith("description: ")]
     assert len(described) == 1 and 40 <= len(described[0]) <= 300, described
     assert "Load " in described[0], "the description says when to load the skill"
+    # The front matter is YAML, read only on mcp 2.x: a plain value with ": " or " #" in it stops that server at start.
+    for line in lines[1:3]:
+        value = line.split(": ", 1)[1]
+        assert ": " not in value and " #" not in value and not value.endswith(":"), line
+        assert re.match(r"[A-Za-z]", value), line
     for line in lines:
         assert "/Users/" not in line and "10." not in line, line
         for host in re.findall(r"@([A-Za-z0-9][A-Za-z0-9.-]*)", line):
