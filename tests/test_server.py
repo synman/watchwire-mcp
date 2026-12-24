@@ -685,7 +685,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.3.14"
+    assert sdk_names.server_version(mcp) == "0.3.15"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):

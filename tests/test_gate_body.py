@@ -375,8 +375,11 @@ def test_a_reply_nobody_reads_gives_its_share_back_within_the_reply_time(monkeyp
     async def receive():
         return {"type": "http.request", "body": b"x" * 500, "more_body": False}
 
+    starts = []
+
     async def send(message):
-        pass
+        if message["type"] == "http.response.start":
+            starts.append(message["status"])
 
     async def one():
         wrapped = gate.middleware(app, "/mcp")
@@ -385,6 +388,7 @@ def test_a_reply_nobody_reads_gives_its_share_back_within_the_reply_time(monkeyp
     with caplog.at_level("WARNING"):
         asyncio.run(one())
     assert during == [500] and gate.tokenless_held == 0
+    assert starts == [504], "a cut before any reply started gets the layer's own status, never the web server's 500"
     assert any("tokenless reply cut off" in record.getMessage() for record in caplog.records)
 
 
@@ -400,3 +404,27 @@ def test_the_body_time_covers_the_whole_body_not_each_chunk(monkeypatch):
 
     status, headers, _, passed = run([], receive=drip)
     assert status == 408 and passed == []
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/whisper/deliver"])
+def test_a_reply_cut_off_after_it_started_is_dropped_with_no_second_status(monkeypatch, path):
+    monkeypatch.setattr(server, "TOKENLESS_BODY_SECONDS", 0.05)
+    monkeypatch.setattr(server, "TOKENLESS_REPLY_SECONDS", 0.1)
+    gate = server.AdminTokenGate(GATE._token_hash)
+    starts = []
+
+    async def app(app_scope, app_receive, app_send):
+        await app_receive()
+        await app_send({"type": "http.response.start", "status": 200, "headers": []})
+        await asyncio.sleep(30)
+
+    async def receive():
+        return {"type": "http.request", "body": b"x", "more_body": False}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            starts.append(message["status"])
+
+    wrapped = gate.middleware(app, "/mcp")
+    asyncio.run(wrapped({"type": "http", "method": "POST", "path": path, "headers": []}, receive, send))
+    assert starts == [200] and gate.tokenless_held == 0

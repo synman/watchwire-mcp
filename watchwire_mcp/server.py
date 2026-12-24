@@ -324,7 +324,8 @@ class AdminTokenGate:
         """Pass a request with no valid bearer on any other path or method, under the same three bounds:
         at most TOKENLESS_MAX_BODY bytes of body, TOKENLESS_BODY_SECONDS to send it, and its bytes added
         to the shared count until it ends. Past any bound the app is told the client went away, and this
-        layer answers in its place: 413 past the size, 503 when the shared count is full, 408 past the time.
+        layer answers in its place: 413 past the size, 503 when the shared count is full, 408 past the body time,
+        504 when the whole exchange ran out of time before any reply started.
         The app's own answer to that cut, and any error it raises on it, are dropped. The whole exchange,
         body and reply, must end within TOKENLESS_BODY_SECONDS plus TOKENLESS_REPLY_SECONDS."""
         from starlette.responses import Response
@@ -337,7 +338,8 @@ class AdminTokenGate:
                    "held": Response("Too many requests without a bearer", status_code=503,
                                     headers={"Retry-After": str(TOKENLESS_RETRY_SECONDS)}),
                    "slow": Response("Request body not received in time", status_code=408,
-                                    headers={"Connection": "close"})}
+                                    headers={"Connection": "close"}),
+                   "late": Response("Reply not ready in time", status_code=504)}
 
         def cut(why):
             nonlocal stopped
@@ -381,6 +383,7 @@ class AdminTokenGate:
         except asyncio.TimeoutError:
             # A caller that never reads its reply would keep its share of the shared count for as long as it liked.
             log.warning("tokenless reply cut off path_is_mcp=false why=slow")
+            stopped = stopped or "late"
         except Exception:
             if not stopped:
                 raise
@@ -437,11 +440,21 @@ class AdminTokenGate:
                 return {"type": "http.request", "body": body, "more_body": False}
             return await receive()
 
+        started = False
+
+        async def tracked(message):
+            nonlocal started
+            started = True
+            await send(message)
+
         try:
-            await asyncio.wait_for(app(scope, replay, send), TOKENLESS_REPLY_SECONDS)
+            await asyncio.wait_for(app(scope, replay, tracked), TOKENLESS_REPLY_SECONDS)
         except asyncio.TimeoutError:
             # A caller that never reads its reply would keep its share of the shared count for as long as it liked.
             log.warning("tokenless reply cut off path_is_mcp=true why=slow")
+            if not started:
+                # Every cut this layer makes before a response started gets this layer's own status.
+                await Response("Reply not ready in time", status_code=504)(scope, receive, send)
 
     def middleware(self, app, mcp_path="/mcp"):
         async def wrapped(scope, receive, send):
@@ -507,7 +520,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.14", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.15", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
