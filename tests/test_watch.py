@@ -2,6 +2,7 @@
 import json, os, tempfile, time, unittest, urllib.error
 import socket, ssl
 import shutil
+import pytest
 from types import SimpleNamespace
 from unittest import mock
 from watchwire_mcp import checks, watch
@@ -480,6 +481,7 @@ class ChatTargetTests(unittest.TestCase):
                 watch.check_target(target)
 
 
+@pytest.mark.real_regex_limit
 class BoundedChatRegexTests(unittest.TestCase):
     """A chat regex that backtracks on a crafted message is cut off; the poll goes on."""
 

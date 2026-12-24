@@ -32,6 +32,8 @@ An instance lists and accepts only the sources it can serve: `process` and `time
 
 Every call needs the admin bearer. A tool call without it gets HTTP 403 with no `WWW-Authenticate` header (proof: `tests/test_server.py::test_socket_refuses_tokenless_and_serves_bearer`).
 
+A request with no valid bearer may send at most 1 MiB, and its body must be whole within 30 seconds. Past the size it gets HTTP 413, and a stated length over the limit is refused before a byte is read. Past the time it gets HTTP 408 and the connection is closed (proof: `tests/test_gate_body.py`; the values are `TOKENLESS_MAX_BODY` and `TOKENLESS_BODY_SECONDS` in `watchwire_mcp/server.py`).
+
 ## Sources
 
 The 19 watch sources and their target keys (`watch_sources` returns the same list):

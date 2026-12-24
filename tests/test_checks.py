@@ -445,3 +445,23 @@ def test_a_probe_name_of_64_characters_passes_and_65_is_refused():
     c.validate_check({"name": "up", "kind": "probe", "probe": "a" * 64})
     with pytest.raises(ValueError, match="probe must match"):
         c.validate_check({"name": "up", "kind": "probe", "probe": "a" * 65})
+
+
+def test_the_default_regex_limit_is_read_at_call_time(monkeypatch):
+    """A limit bound when the module loads could not be changed by a setting or a test."""
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs["timeout"])
+        raise c.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(c.subprocess, "run", run)
+    monkeypatch.setattr(c, "REGEX_TIMEOUT", 7.5)
+    assert c.bounded_search("x", "y") == (False, None)
+    assert c.bounded_search("x", "y", timeout=0.3) == (False, None)
+    assert seen == [7.5, 0.3]
+
+
+def test_the_service_limit_for_a_regex_is_two_seconds():
+    import importlib
+    assert importlib.reload(importlib.import_module("watchwire_mcp.checks")).REGEX_TIMEOUT == 2.0

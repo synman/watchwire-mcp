@@ -234,6 +234,13 @@ def _check_process_target(target, store):
                          % (target["node"], MAX_CHECKS))
 
 
+# What the 403 layer takes from a caller with no valid bearer. It reads the body before the SDK app
+# does, so the SDK's own cap never sees it. Every tool here needs the bearer and no call body is large.
+TOKENLESS_MAX_BODY = 1024 * 1024
+TOKENLESS_BODY_SECONDS = 30.0
+BODY_TOO_LARGE = 413
+
+
 class AdminTokenGate:
     REFUSAL = "this tool requires the mcp-admin-token bearer header"
 
@@ -273,6 +280,22 @@ class AdminTokenGate:
                 return message
         return None
 
+    async def _capped_body(self, receive):
+        """The whole request body, None when the client went away, or BODY_TOO_LARGE once more than
+        TOKENLESS_MAX_BODY bytes have arrived. It stops reading there."""
+        chunks, taken = [], 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return None
+            chunk = message.get("body", b"")
+            taken += len(chunk)
+            if taken > TOKENLESS_MAX_BODY:
+                return BODY_TOO_LARGE
+            chunks.append(chunk)
+            if not message.get("more_body", False):
+                return b"".join(chunks)
+
     async def _refuse_or_pass(self, app, scope, receive, send):
         """Answer a tools/call that has no valid bearer with HTTP 403, and pass anything else on.
 
@@ -281,17 +304,25 @@ class AdminTokenGate:
         client would stay without its bearer. It is 403 with no WWW-Authenticate header, never 401:
         a 401 starts OAuth discovery and the helper never runs. The check in install() stays
         underneath, so a body that does not parse here is still refused at dispatch."""
-        from starlette.responses import JSONResponse
+        from starlette.responses import JSONResponse, Response
 
-        chunks = []
-        while True:
-            message = await receive()
-            if message["type"] == "http.disconnect":
+        declared = dict(scope.get("headers") or []).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > TOKENLESS_MAX_BODY:
+            body = BODY_TOO_LARGE  # refused on its stated length, with no byte read
+        else:
+            try:
+                body = await asyncio.wait_for(self._capped_body(receive), TOKENLESS_BODY_SECONDS)
+            except asyncio.TimeoutError:
+                log.warning("tokenless body refused status=408")
+                late = Response("Request body not received in time", status_code=408, headers={"Connection": "close"})
+                await late(scope, receive, send)
                 return
-            chunks.append(message.get("body", b""))
-            if not message.get("more_body", False):
-                break
-        body = b"".join(chunks)
+        if body is None:
+            return
+        if body == BODY_TOO_LARGE:
+            log.warning("tokenless body refused status=413")
+            await Response("Request body too large", status_code=413)(scope, receive, send)
+            return
         call = self._tool_call(body)
         if call is not None:
             log.warning("tools/call refused status=403")
@@ -370,7 +401,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.0", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.1", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})

@@ -8,18 +8,28 @@ import pytest
 os.environ.update(WATCHWIRE_HOSTS="node-a,node-b", WATCHWIRE_SENDER="watchwire-relay@node-b",
                   WATCHWIRE_OWNER="ops@node-a")
 
-from watchwire_mcp import availability, config, reading
+from watchwire_mcp import availability, checks, config, reading
 
 
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_availability: keep the real availability.unavailable instead of the all-sources stub")
     config.addinivalue_line("markers", "real_reading: keep the real reading.look instead of the stub")
+    config.addinivalue_line("markers", "real_regex_limit: keep the service's own regex time limit")
 
 
 @pytest.fixture(autouse=True)
 def reset_taken_secrets(monkeypatch):
     monkeypatch.setattr(config, "_secrets", None)
+
+
+@pytest.fixture(autouse=True)
+def patient_regex_child(request, monkeypatch):
+    """A busy test host can take seconds to start the regex child. That is not a slow regex, so tests
+    wait longer than the service does. A test of the limit itself passes its own timeout, or is
+    marked real_regex_limit."""
+    if not request.node.get_closest_marker("real_regex_limit"):
+        monkeypatch.setattr(checks, "REGEX_TIMEOUT", 30.0)
 
 
 @pytest.fixture(autouse=True)

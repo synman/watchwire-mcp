@@ -88,10 +88,12 @@ def regex_too_complex(pattern):
     return _unsafe(sre_parse.parse(pattern), False)
 
 
-def bounded_search(pattern, text, timeout=REGEX_TIMEOUT):
+def bounded_search(pattern, text, timeout=None):
     """(matched, value) for re.search over the first REGEX_TEXT_MAX characters, run in a child process
-    killed after timeout seconds. A timed-out or failed search is (False, None) with one WARNING that
-    names neither the pattern nor the text."""
+    killed after timeout seconds, REGEX_TIMEOUT when none is given. A timed-out or failed search is
+    (False, None) with one WARNING that names neither the pattern nor the text."""
+    if timeout is None:
+        timeout = REGEX_TIMEOUT
     payload = json.dumps({"pattern": pattern, "text": text[:REGEX_TEXT_MAX]})
     try:
         proc = subprocess.run([sys.executable, "-I", "-c", _CHILD], input=payload,
