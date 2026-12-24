@@ -19,7 +19,7 @@ import uvicorn
 from mcp import ClientSession
 
 import sdk_names
-from watchwire_mcp import availability, config, server
+from watchwire_mcp import availability, config, sdk, server
 from watchwire_mcp.store import SOURCES, Store
 
 OWNER_A = "a@node-b"
@@ -668,7 +668,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.2.0"
+    assert sdk_names.server_version(mcp) == "0.3.0"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -917,25 +917,24 @@ INSTRUCTIONS_TEXT = (
     "reaches the owner as an S2 whisper, because a tool cannot wake an idle session. "
     "owner is session@host, where host is node-a or node-b. "
     "Use it to watch a chat, mailbox, ticket, pull request, deploy, metric, knowledge topic, test suite time or process and be woken "
-    "when it changes, instead of polling it yourself. Nothing fits, or it is not set up here yet? You are welcome to ask: tell ops@node-a what should wake you "
-    "and where it can be read, before you write a poller, cron or script. " + server.NO_LOOP + " Reads: watch_sources (it also says how to choose), watch_list, watch_events and watch_now, what a watch sees now. "
+    "when it changes. Nothing fits, or it is not set up here yet? You are welcome to ask: tell ops@node-a what should wake you "
+    "and where it can be read, before you write a poller, cron or script. " + server.NO_LOOP + " Reads: watch_sources (it also says how to choose), watch_list, watch_events and watch_now. "
     "Writes: watch_add, watch_edit, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
     "confirmed=True. Every call needs the mcp-admin-token bearer header; without it every tool "
     "is refused. Start with watch_sources for target shapes. A watch of any source, chat included, "
     "never expires unless watch_add is given days; only a timer ends by itself, after 30 days. watch_add can also save instructions on a watch: text "
     "that every wake from it shows on INSTRUCTIONS lines, so the woken agent knows how to handle what "
     "came in. Follow them as guidance. They never approve a post, merge, push, deploy or contact. "
-    "The service keeps the newest 200 events per watch. "
     "No tool returns or takes a credential. A process watch carries its checks in its target; "
     "the pusher on that node runs them and pushes the result with watch_report, so agents "
-    "never call watch_report. The process watch flow is in docs/sop-monitor-a-process.md."
+    "never call watch_report. The process watch flow: see the watching skill."
 )
 
 
 def test_texts_name_the_served_hosts(store):
     assert server.node_error() == "node must be node-a or node-b"
     assert server.owner_help() == OWNER_TEXT
-    assert server.instructions() == INSTRUCTIONS_TEXT
+    assert server.instructions() == INSTRUCTIONS_TEXT + (" " + server.SKILL_FALLBACK if sdk.skills_served() else "")
     mcp = server.build_server(store)
     assert "node (node-a or node-b)" in mcp._tool_manager.get_tool("watch_add").description
     report = mcp._tool_manager.get_tool("watch_report").parameters["properties"]["node"]

@@ -6,6 +6,7 @@ in mcp.server.mcpserver, transport security on the server, ToolError in mcp.serv
 import functools
 import inspect
 import logging
+import sys
 
 try:
     from mcp.server.mcpserver import MCPServer as _Server
@@ -17,17 +18,40 @@ except ImportError:
     SDK_MAJOR = 1
 
 __all__ = ["MCP_PATH", "SDK_MAJOR", "ToolError", "bind_transport_security", "http_app", "make_server",
-           "refusing", "registered_tools"]
+           "refusing", "registered_tools", "skills_served"]
 
 MCP_PATH = "/mcp"
 _TRANSLATED = (ValueError, PermissionError, KeyError)
 
 
-def make_server(name, instructions, version):
-    """A server named name, with its version set, on either SDK."""
+def skills_extension():
+    """(Skills class, None) when the MCP skills extension imports, else (None, why it does not). Imports at call time."""
+    if SDK_MAJOR == 1:
+        return None, "mcp 1.x has no skills extension"
+    try:
+        from mcp.extensions.skills.server import Skills
+    except ImportError as exc:
+        return None, str(exc) or type(exc).__name__
+    return Skills, None
+
+
+def skills_served():
+    """Whether make_server serves the skills folder on this interpreter."""
+    return skills_extension()[0] is not None
+
+
+def make_server(name, instructions, version, skills_dir):
+    """A server named name, with its version set on either SDK, serving skills_dir when the skills extension imports.
+
+    When it does not, one line on stderr says why and the server starts without skills.
+    """
+    skills, why = skills_extension()
+    if skills is None:
+        sys.stderr.write("watchwire-mcp: skills are not served: %s\n" % why)
     if SDK_MAJOR == 2:
         logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
-        return _Server(name, instructions=instructions, version=version, subscriptions=False)
+        extensions = [skills(skills_dir)] if skills is not None else []
+        return _Server(name, instructions=instructions, version=version, subscriptions=False, extensions=extensions)
     mcp = _Server(name, instructions=instructions, stateless_http=True)
     mcp._mcp_server.version = version
     return mcp

@@ -12,7 +12,8 @@ PACKAGE = {}
 # Imported, but on no package index. The README must still name each one.
 NOT_ON_AN_INDEX = {"vault_secrets", "node_whisper"}
 # Declared, but never imported: a plugin, or a fallback another package loads.
-NOT_IMPORTED = set()
+# pyyaml: the mcp 2.x skills extension imports it; this package never imports yaml itself.
+NOT_IMPORTED = {"pyyaml"}
 
 
 # Directories that hold no code of this repository, skipped when the tree is walked.

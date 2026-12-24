@@ -1,16 +1,19 @@
 [project]
 name = "watchwire-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "One MCP service that polls what agents want to watch and wakes them when it changes"
 requires-python = ">=3.10"
 license = "MIT"
-dependencies = ["mcp>=1.27,<3", "uvicorn", "starlette", "pydantic>=2"]
+dependencies = ["mcp>=1.27,<3", "uvicorn", "starlette", "pydantic>=2", "pyyaml"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-xdist>=3.5", "pytest-timeout>=2.3", "pyyaml"]
 
 [tool.setuptools.packages.find]
 include = ["watchwire_mcp*"]
+
+[tool.setuptools.package-data]
+watchwire_mcp = ["skills/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -127,6 +127,7 @@ The store is SQLite, from Python's standard library. No database, queue or cache
 | a source that reads through an MCP server | that server: see [what each source needs](docs/reference.md#what-each-source-needs-on-the-service-host) | `watchwire_mcp/availability.py` |
 | a `process` check | `ps`, on the watched node | `pusher/watch_push.py` `PS_ARGS` |
 | a `tmux_session` check | `tmux`, on the watched node | `pusher/watch_push.py` `tmux_session` |
+| the served `watching` skill, mcp 2.x only | `pyyaml`, which the mcp skills extension imports | `watchwire_mcp/sdk.py` `skills_extension` |
 | the example host probes | Linux with `systemctl` and `journalctl`; `docker` for the container probes | `pusher/probes/host_probes.py` |
 | `deploy/deploy.sh` | `git` and `ssh` where you run it; Linux with the systemd user manager on the service host | `deploy/deploy.sh` |
 | the container image | a container builder; the image brings Python and `gh`, not `az` | `Dockerfile` |

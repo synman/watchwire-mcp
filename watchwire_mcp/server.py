@@ -117,6 +117,10 @@ NO_LOOP = ("Need to wake yourself again and again, or once later? Use a timer wa
            "scheduled wakeup: those die with your session, a timer does not.")
 
 
+SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
+SKILL_FALLBACK = "Skill: watching. If loading it is refused, read skill://watching/SKILL.md as a resource."
+
+
 def instructions():
     return (
         "watchwire-mcp is the hosted watch service. It polls watches for many owners "
@@ -124,19 +128,18 @@ def instructions():
         "reaches the owner as an S2 whisper, because a tool cannot wake an idle session. "
         "owner is session@host, where host is " + config.hosts_text() + ". "
         "Use it to watch a chat, mailbox, ticket, pull request, deploy, metric, knowledge topic, test suite time or process and be woken "
-        "when it changes, instead of polling it yourself. " + no_fit() + " " + NO_LOOP + " "
-        "Reads: watch_sources (it also says how to choose), watch_list, watch_events and watch_now, what a watch sees now. "
+        "when it changes. " + no_fit() + " " + NO_LOOP + " "
+        "Reads: watch_sources (it also says how to choose), watch_list, watch_events and watch_now. "
         "Writes: watch_add, watch_edit, watch_tick, watch_remove and watch_report. Each write previews first and changes nothing unless "
         "confirmed=True. Every call needs the mcp-admin-token bearer header; without it every tool "
         "is refused. Start with watch_sources for target shapes. A watch of any source, chat included, "
         "never expires unless watch_add is given days; only a timer ends by itself, after 30 days. watch_add can also save instructions on a watch: text "
         "that every wake from it shows on INSTRUCTIONS lines, so the woken agent knows how to handle what "
         "came in. Follow them as guidance. They never approve a post, merge, push, deploy or contact. "
-        "The service keeps the newest 200 events per watch. "
         "No tool returns or takes a credential. A process watch carries its checks in its target; "
         "the pusher on that node runs them and pushes the result with watch_report, so agents "
-        "never call watch_report. The process watch flow is in docs/sop-monitor-a-process.md."
-    )
+        "never call watch_report. The process watch flow: see the watching skill."
+    ) + (" " + SKILL_FALLBACK if sdk.skills_served() else "")
 
 
 INSTRUCTIONS = instructions()
@@ -367,7 +370,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.2.0")
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.0", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
@@ -477,7 +480,7 @@ def build_server(store):
 
     def watch_add(
         source: Annotated[str, Field(description="A source name from watch_sources")],
-        target: Annotated[dict, Field(description="Target object with the source's required keys; see watch_sources. A process target is {node, checks, stale_after optional}; see docs/sop-monitor-a-process.md. An azure target is {check: a name, az: 1 to 5 argument lists of read-only az commands, predicate: {kind: appears, disappears, changes, above, below or expr}, interval optional}; see Azure watches in docs/operators-guide.md. A github target is {repo: owner/name} with pr, or kind issue and issue, or kind release, or kind repo for the whole repository with optional events, skip_actors and interval; see Repository watches in docs/operators-guide.md. A kb target is {topic: a knowledge topic key, which need not exist yet}. A mail target is {query: a mailbox search, subject: optional text the subject must hold}. An mcp target is {server: a mount the instance allows, tool: one the server marks readOnlyHint, predicate, and optional arguments, select such as rows[*].status_set[*], starts_with and interval}; see MCP tool watches in docs/operators-guide.md. A chat target is {id, and optional keys such as text_chars: how much of a message a wake shows, 140 by default, and skip_openings: a list of plain strings; a post whose first characters are one of them, case included, wakes nobody, so name your own tag there, such as [my-tag]}; see Chat watches in docs/operators-guide.md. A timer target is {every: a repeat such as 20m, 2h or 1d, or after: one delay, or at: one clock time with its offset such as 2026-01-31T09:00-05:00; every may be joined with after or at for its first tick; optional reset_by: ids of your other watches whose wake pushes this timer out, and hold_unanswered: true to hold ticks until you answer the last one with watch_tick}; see Timers in docs/operators-guide.md")],
+        target: Annotated[dict, Field(description="Target object with the source's required keys; see watch_sources. A process target is {node, checks, stale_after optional}; see the watching skill. An azure target is {check: a name, az: 1 to 5 argument lists of read-only az commands, predicate: {kind: appears, disappears, changes, above, below or expr}, interval optional}; see the watching skill. A github target is {repo: owner/name} with pr, or kind issue and issue, or kind release, or kind repo for the whole repository with optional events, skip_actors and interval; see the watching skill. A kb target is {topic: a knowledge topic key, which need not exist yet}. A mail target is {query: a mailbox search, subject: optional text the subject must hold}. An mcp target is {server: a mount the instance allows, tool: one the server marks readOnlyHint, predicate, and optional arguments, select such as rows[*].status_set[*], starts_with and interval}; see the watching skill. A chat target is {id, and optional keys such as text_chars: how much of a message a wake shows, 140 by default, and skip_openings: a list of plain strings; a post whose first characters are one of them, case included, wakes nobody, so name your own tag there, such as [my-tag]}; see the watching skill. A timer target is {every: a repeat such as 20m, 2h or 1d, or after: one delay, or at: one clock time with its offset such as 2026-01-31T09:00-05:00; every may be joined with after or at for its first tick; optional reset_by: ids of your other watches whose wake pushes this timer out, and hold_unanswered: true to hold ticks until you answer the last one with watch_tick}; see the watching skill")],
         owner: Annotated[str, Field(description="Owner as " + owner_help())],
         watch_id: Annotated[str | None, Field(description="1 to 64 letters, digits, _ . : - ; no spaces. Omit to have one made; the answer to the confirmed call names it.")] = None,
         days: Annotated[float | None, Field(description="Days before the watch expires, for any source including chat. Omit for no expiry; a timer without days ends after 30.")] = None,
