@@ -66,9 +66,13 @@ def reload_config(monkeypatch):
             monkeypatch.setenv(name, value)
         return importlib.reload(config)
 
+    # A reload makes new function objects, while other modules keep the old ones by name. Putting the
+    # original namespace back afterwards leaves every later test with the one set of objects.
+    before = dict(vars(config))
     yield reload_with
     monkeypatch.undo()
-    importlib.reload(config)
+    vars(config).clear()
+    vars(config).update(before)
 
 
 def test_hosts_env_row(reload_config):
@@ -419,3 +423,21 @@ def test_setup_logging_holds_the_libraries_at_the_level_it_read(monkeypatch):
     config.setup_logging()
     assert seen == [logging.DEBUG]
 
+
+
+_ENV_AT_IMPORT = config.env
+
+
+def test_a_config_reload_is_seen_inside_its_own_test(reload_config):
+    assert reload_config(WATCHWIRE_HOSTS="laptop-1").env is not _ENV_AT_IMPORT
+
+
+def test_after_a_config_reload_the_next_test_has_the_original_objects():
+    # Runs after the test above and after every other reload in this file.
+    assert config.env is _ENV_AT_IMPORT
+    assert config.env is mcpcall_env()
+
+
+def mcpcall_env():
+    from watchwire_mcp import mcpcall
+    return mcpcall.env

@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 import subprocess
 import time
@@ -463,5 +464,35 @@ def test_the_default_regex_limit_is_read_at_call_time(monkeypatch):
 
 
 def test_the_service_limit_for_a_regex_is_two_seconds():
-    import importlib
-    assert importlib.reload(importlib.import_module("watchwire_mcp.checks")).REGEX_TIMEOUT == 2.0
+    # Read in a fresh interpreter. A reload here would give this process a second bounded_search, while the
+    # pusher and two adapters keep the first by name, and a fixture that patches one would miss the other.
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = subprocess.run([sys.executable, "-c", "from watchwire_mcp import checks; print(checks.REGEX_TIMEOUT)"],
+                         cwd=root, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "2.0"
+
+
+def test_no_test_reloads_a_module_that_others_import_names_from():
+    import re
+    here = os.path.dirname(os.path.abspath(__file__))
+    found = {}
+    for name in sorted(os.listdir(here)):
+        if name.endswith(".py"):
+            text = open(os.path.join(here, name), encoding="utf-8").read()
+            count = len(re.findall(r"\breload\(", text))
+            if count and name != "test_checks.py":
+                found[name] = count
+    # test_config.py reloads config inside one fixture, which puts every original object back afterwards.
+    assert found == {"test_config.py": 1}, found
+
+
+def test_the_pusher_and_the_adapters_hold_the_one_bounded_search():
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pusher"))
+    import watch_push
+    from watchwire_mcp import checks, watch
+    from watchwire_mcp.adapters import http_probe
+    assert watch_push.bounded_search is checks.bounded_search
+    assert watch.bounded_search is checks.bounded_search
+    assert http_probe.bounded_search is checks.bounded_search

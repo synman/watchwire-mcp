@@ -24,7 +24,7 @@ never work on one log together: the second leaves it alone. Two logs in one dire
 other. The lock file is left in place, mode 0600, owned by whoever ran first. Run the script as the user who
 owns the log, never under sudo: a lock file the log's owner cannot open stops every later run with
 "not locked: Permission denied" and exit 1, and that run deletes nothing, since the lock may be held.
-Deleting the lock file recovers it. When no lock file exists and none can be made, as on a full disk,
+Deleting the lock file recovers it, once no run is using it. When no lock file exists and none can be made, as on a full disk,
 the run still deletes old rotated files, without the lock, says so and exits 1.
 
 Exit codes: 0 done (or another run holds this log), 1 a step failed, 2 a path was refused (symlink, not

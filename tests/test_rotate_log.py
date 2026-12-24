@@ -683,3 +683,15 @@ def test_a_delete_pass_without_the_lock_that_fails_does_not_stop_the_next_path(r
     assert rot.main([str(first), str(second)]) == 1
     assert "rotate_log: a.log not pruned: [Errno 30] Read-only file system" in capsys.readouterr().err
     assert second.read_bytes() == b"" and (logdir / "b.log.1.gz").exists()
+
+
+def test_a_dangling_symlink_at_the_lock_path_deletes_nothing(rot, logdir, monkeypatch, capsys):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    write_gz(logdir / "w.log.9.gz", b"old", mtime=1)
+    (logdir / "w.log.rotate.lock").symlink_to(logdir / "nowhere")
+    assert rot.main([str(log)]) == 1
+    assert sorted(os.listdir(logdir)) == ["w.log", "w.log.9.gz", "w.log.rotate.lock"]
+    assert log.read_bytes() == b"x\n" and not (logdir / "nowhere").exists()
+    assert "nothing deleted, see the lock file's owner" in capsys.readouterr().err
