@@ -352,7 +352,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.3.6"
+    assert sdk_names.server_version(mcp) == "0.3.7"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]
@@ -484,3 +484,16 @@ def test_pyproject_version_equals_the_server_version(store):
         project = re.search(r"^\[project\]\n(.*?)(?=^\[|\Z)", handle.read(), re.S | re.M).group(1)
     version = re.search(r'^version = "([^"]+)"$', project, re.M).group(1)
     assert sdk_names.server_version(server.build_server(store)) == version
+
+
+def test_a_withheld_sdk_line_keeps_its_file_line_and_exception_type_only():
+    path = os.path.join(sdk._SDK_DIR, "server", "anything.py")
+    try:
+        raise ValueError("CALLERTEXT")
+    except ValueError:
+        crashed = logging.LogRecord("mcp.x", logging.ERROR, path, 41, "crashed %s", ("CALLERTEXT",), sys.exc_info())
+    plain = logging.LogRecord("mcp.x", logging.WARNING, path, 7, "said CALLERTEXT", (), None)
+    for record in (crashed, plain):
+        sdk._ROOT_LIBRARY_TEXT.filter(record)
+    assert logging.Formatter().format(crashed) == "mcp library line withheld file=anything.py line=41 exception=ValueError"
+    assert logging.Formatter().format(plain) == "mcp library line withheld file=anything.py line=7 exception=none"

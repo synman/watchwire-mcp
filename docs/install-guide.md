@@ -64,7 +64,7 @@ WATCHWIRE_DEPLOY_HOST=<ssh-destination> WATCHWIRE_DEPLOY_PUBLIC_HOST=<service-ho
 
 - `git status --short deploy/` must print nothing. Deploy refuses when `deploy/` differs from the commit (proof: `deploy/deploy.sh` local step).
 - `<sha>` is a hex commit id of 7 to 40 digits. A ref such as `HEAD` is refused, and deploy refuses unless `HEAD` is that commit (proof: `deploy/deploy.sh` lines that check `EXPECT`).
-- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.3.6) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
+- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.3.7) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
 
 What deploy does, in order (proof: `deploy/deploy.sh` header and steps):
 
@@ -74,7 +74,7 @@ What deploy does, in order (proof: `deploy/deploy.sh` header and steps):
 4. Renders the unit into `~/.config/systemd/user/watchwire-mcp-http.service`, runs `systemctl --user daemon-reload`, and starts the unit. It does not enable it. It also renders `watchwire-logrotate.service` and `watchwire-logrotate.timer`. After the server passed its probes it runs `systemctl --user enable --now watchwire-logrotate.timer`, which checks the log hourly and rotates it at 10 MiB or more (5 rotated files, 14 days). A timer that will not start never stops the server from starting: deploy reports it and exits 1 with the server running.
 5. Probes: the MCP initialize names `watchwire-mcp` at the version in `pyproject.toml`; the unit is active and running with MainPID and NRestarts 0, held for 10 s; the MainPID carries `WATCHWIRE_PORT`; the only listener is `127.0.0.1:<port>`; the state directory holds the database, the log names the starting port, and `watchwire-logrotate.timer` reads `active`.
 
-If a probe fails after the start, deploy stops the unit so nothing half-checked keeps running (proof: `deploy/deploy.sh` `on_fail`).
+If a server probe fails after the start, deploy stops the unit so nothing half-checked keeps running (proof: `deploy/deploy.sh` `on_fail`). The timer probe is the one exception: it runs last, and when it fails the server stays running.
 
 Refusals you may meet:
 

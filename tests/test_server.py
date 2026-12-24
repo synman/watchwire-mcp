@@ -685,7 +685,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.3.6"
+    assert sdk_names.server_version(mcp) == "0.3.7"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -1681,3 +1681,10 @@ def test_watch_report_takes_as_many_names_as_a_node_may_hold(mcp):
     report("node-a", {"p%d" % i: True for i in range(MAX_CHECKS)})
     with pytest.raises(ValueError, match=exact("report must have at most %d processes" % MAX_CHECKS)):
         report("node-a", {"p%d" % i: True for i in range(MAX_CHECKS + 1)})
+
+
+def test_no_tool_description_says_target_shape(mcp):
+    tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    assert "watch_sources first for the target keys" in " ".join(tools["watch_add"].description.split())
+    for name, one in tools.items():
+        assert "target shape" not in " ".join((one.description or "").split()), name

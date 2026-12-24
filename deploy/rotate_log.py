@@ -152,11 +152,15 @@ def rotate_copy(log, max_bytes):
         try:
             shift_rotated(log)
             os.replace(temp, rotated_path(log, 1))
-            sync_directory(os.path.dirname(log))
         except Exception:
             if os.path.exists(temp):
                 os.unlink(temp)
             raise
+        try:
+            sync_directory(os.path.dirname(log))
+        except OSError as exc:
+            # The copy's bytes are on disk under its new name. Leaving the log whole here would copy it again every run.
+            say(f"WARNING {os.path.basename(log)} directory not synced: {exc.strerror}; truncating anyway")
         fh.truncate(0)
     say(f"rotated {os.path.basename(rotated_path(log, 1))} bytes={size}")
 
@@ -177,28 +181,49 @@ def prune(log, keep, max_days, now):
         say(f"removed {os.path.basename(path)} reason={reason}")
 
 
-def hold(directory):
-    """The directory's lock as an open descriptor, or None when another run holds it."""
-    fd = os.open(directory, os.O_RDONLY)
+def lock_path(log):
+    return log + ".rotate.lock"
+
+
+def hold(log):
+    """This log's lock as an open descriptor, or None when another run holds it. The lock file stays in place."""
+    fd = os.open(lock_path(log), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
         return None
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 
 def tend(log, max_bytes, keep, max_days, now):
     """Everything one run does for one log. Returns its exit status."""
     directory, base = os.path.split(log)
-    if not os.path.isdir(directory):
+    try:
+        os.stat(directory)
+    except FileNotFoundError:
         return 0
+    except OSError as exc:
+        say(f"rotate_log: refused: {log} cannot be inspected: {exc.strerror}")
+        return REFUSED
     try:
         st = check_path(log)
+        if st is None and not rotated_files(log) and not stale_temps(log):
+            return 0  # no log and nothing left of one: no lock file is made for it
     except Refused as exc:
         say(f"rotate_log: refused: {exc}")
         return REFUSED
-    lock = hold(directory)
+    except OSError as exc:
+        say(f"rotate_log: refused: {log} cannot be inspected: {exc.strerror}")
+        return REFUSED
+    try:
+        lock = hold(log)
+    except OSError as exc:
+        say(f"rotate_log: {base} not locked: {exc.strerror}")
+        return FAILED
     if lock is None:
         say(f"skipped {base} reason=another run holds it")
         return 0

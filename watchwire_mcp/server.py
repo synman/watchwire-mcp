@@ -473,7 +473,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.6", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.7", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
@@ -596,7 +596,7 @@ def build_server(store):
         """Add a watch that the service polls for an owner.
 
         WHEN to use: when an owner asks to be woken on changes to a source target; call
-        watch_sources first for the target shape. Use source timer in place of /loop, a cron job or a
+        watch_sources first for the target keys. Use source timer in place of /loop, a cron job or a
         scheduled wakeup, with the loop's prompt as instructions. A process target holds node (one of the
         served hosts), checks (1 to 128 objects, each with a unique name and a kind of
         tmux_session, process, heartbeat_file, log_match, changed, probe or json_above) and optional stale_after in seconds,

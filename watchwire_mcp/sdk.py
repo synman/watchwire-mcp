@@ -63,7 +63,9 @@ class _RootLibraryText(logging.Filter):
 
     def filter(self, record):
         if os.path.abspath(record.pathname).startswith(_SDK_DIR):
-            record.msg = "mcp library line withheld file=%s line=%d" % (os.path.basename(record.pathname), record.lineno)
+            raised = record.exc_info[0].__name__ if isinstance(record.exc_info, tuple) and record.exc_info[0] else "none"
+            record.msg = "mcp library line withheld file=%s line=%d exception=%s" % (
+                os.path.basename(record.pathname), record.lineno, raised)
             record.args = ()
             record.exc_info = None
             record.exc_text = None

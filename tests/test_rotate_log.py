@@ -46,6 +46,11 @@ def run_cli(*args, env=None):
     return subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True, env=full)
 
 
+def listing(directory):
+    """The directory's names, sorted, without the lock files a run leaves in place."""
+    return sorted(name for name in os.listdir(directory) if not name.endswith(".rotate.lock"))
+
+
 def write_gz(path, payload, mtime=None):
     with gzip.open(path, "wb") as fh:
         fh.write(payload)
@@ -74,7 +79,7 @@ def test_symlink_is_refused_exit_2_and_untouched(logdir):
     assert done.returncode == 2
     assert len(done.stderr.strip().splitlines()) == 1
     assert target.read_bytes() == b"keep me\n"
-    assert sorted(os.listdir(logdir)) == ["real.log", "watchwire-mcp.log"]
+    assert listing(logdir) == ["real.log", "watchwire-mcp.log"]
 
 
 def test_directory_is_refused_exit_2(logdir):
@@ -130,7 +135,7 @@ def test_under_cap_still_counts_down_old_rotated_files(rot, logdir, monkeypatch)
     for n in range(1, 5):
         write_gz(logdir / f"w.log.{n}.gz", b"x")
     assert rot.main([str(log)]) == 0
-    assert sorted(os.listdir(logdir)) == ["w.log", "w.log.1.gz", "w.log.2.gz"]
+    assert listing(logdir) == ["w.log", "w.log.1.gz", "w.log.2.gz"]
 
 
 def test_at_cap_rotates_and_truncates(rot, logdir, monkeypatch, capsys):
@@ -178,7 +183,7 @@ def test_a_rotated_file_numbered_above_keep_is_deleted(rot, logdir, monkeypatch,
     for n in (1, 2):
         write_gz(logdir / f"w.log.{n}.gz", b"x")
     rot.main([str(log)])
-    assert sorted(os.listdir(logdir)) == ["w.log", "w.log.1.gz", "w.log.2.gz"]
+    assert listing(logdir) == ["w.log", "w.log.1.gz", "w.log.2.gz"]
     assert "removed w.log.3.gz reason=count" in capsys.readouterr().err
 
 
@@ -190,7 +195,7 @@ def test_a_rotated_file_older_than_max_days_is_deleted_whatever_its_number(rot, 
     write_gz(logdir / "w.log.2.gz", b"fresh", mtime=time.time())
     (logdir / "w.log").write_bytes(b"small\n")
     rot.main([str(logdir / "w.log")])
-    assert sorted(os.listdir(logdir)) == ["w.log", "w.log.2.gz"]
+    assert listing(logdir) == ["w.log", "w.log.2.gz"]
     assert "removed w.log.1.gz reason=age" in capsys.readouterr().err
 
 
@@ -206,7 +211,7 @@ def test_copy_failure_leaves_the_log_untruncated_no_temp_and_exit_1(rot, logdir,
     monkeypatch.setattr(gzip.GzipFile, "write", full_disk)
     assert rot.main([str(log)]) == 1
     assert log.read_bytes() == payload
-    assert sorted(os.listdir(logdir)) == ["w.log"]
+    assert listing(logdir) == ["w.log"]
     err = capsys.readouterr().err.strip().splitlines()
     assert len(err) == 1 and "not rotated" in err[0]
 
@@ -255,7 +260,7 @@ def test_only_exact_rotated_names_in_the_log_directory_are_touched(rot, logdir, 
     rot.main([str(log)])
     for name, data in others.items():
         assert (logdir / name).read_bytes() == data
-    assert sorted(os.listdir(logdir)) == sorted(list(others) + ["w.log", "w.log.1.gz"])
+    assert listing(logdir) == sorted(list(others) + ["w.log", "w.log.1.gz"])
 
 
 def test_rotated_files_are_mode_0600(rot, logdir, monkeypatch):
@@ -325,15 +330,93 @@ def test_a_log_another_run_holds_is_left_alone(rot, logdir, monkeypatch, capsys)
     log = logdir / "w.log"
     log.write_bytes(b"held\n")
     write_gz(logdir / "w.log.9.gz", b"old", mtime=1)
-    other = os.open(logdir, os.O_RDONLY)
+    (logdir / "w.log.abcdefgh.tmp").write_bytes(b"the other run's copy, still being written")
+    other = os.open(rot.lock_path(str(log)), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(other, fcntl.LOCK_EX)
         assert rot.main([str(log)]) == 0
     finally:
         os.close(other)
     assert log.read_bytes() == b"held\n"
-    assert sorted(os.listdir(logdir)) == ["w.log", "w.log.9.gz"], "a run that is locked out deletes nothing either"
+    assert listing(logdir) == ["w.log", "w.log.9.gz", "w.log.abcdefgh.tmp"], \
+        "a run that is locked out deletes nothing, least of all the live run's copy"
     assert capsys.readouterr().err.strip() == "skipped w.log reason=another run holds it"
+
+
+def test_two_logs_in_one_directory_do_not_lock_each_other_out(rot, logdir, monkeypatch, capsys):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    server, pusher = logdir / "server.log", logdir / "pusher.log"
+    server.write_bytes(b"s\n")
+    pusher.write_bytes(b"p\n")
+    other = os.open(rot.lock_path(str(server)), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        assert rot.main([str(pusher)]) == 0
+    finally:
+        os.close(other)
+    assert pusher.read_bytes() == b"" and gzip.decompress((logdir / "pusher.log.1.gz").read_bytes()) == b"p\n"
+    assert server.read_bytes() == b"s\n"
+
+
+def test_the_lock_file_is_private_never_a_followed_symlink_and_never_cleaned_as_a_copy(rot, logdir):
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    assert rot.main([str(log)]) == 0
+    lock = logdir / "w.log.rotate.lock"
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    assert rot.main([str(log)]) == 0 and lock.exists(), "a second run keeps the lock file"
+    lock.unlink()
+    elsewhere = logdir / "elsewhere"
+    elsewhere.write_bytes(b"untouched")
+    lock.symlink_to(elsewhere)
+    assert rot.main([str(log)]) == 1
+    assert elsewhere.read_bytes() == b"untouched"
+
+
+def test_a_log_whose_lock_cannot_be_taken_fails_alone_and_the_next_path_still_runs(rot, logdir, monkeypatch, capsys):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    closed, good = logdir / "closed", logdir / "good"
+    closed.mkdir()
+    good.mkdir()
+    (closed / "w.log").write_bytes(b"c\n")
+    (good / "w.log").write_bytes(b"g\n")
+    closed.chmod(0o500)  # readable and searchable, so the log is seen, but no lock file can be made
+    try:
+        status = rot.main([str(closed / "w.log"), str(good / "w.log")])
+    finally:
+        closed.chmod(0o700)
+    assert status == 1
+    assert "rotate_log: w.log not locked: Permission denied" in capsys.readouterr().err
+    assert (good / "w.log").read_bytes() == b"" and (good / "w.log.1.gz").exists()
+    assert (closed / "w.log").read_bytes() == b"c\n"
+
+
+def test_a_lock_error_that_is_not_busy_closes_its_descriptor(rot, logdir, monkeypatch):
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    closed = []
+    real_close = os.close
+
+    def broken(fd, how):
+        raise OSError(9, "Bad file descriptor")
+
+    monkeypatch.setattr(rot.fcntl, "flock", broken)
+    monkeypatch.setattr(rot.os, "close", lambda fd: (closed.append(fd), real_close(fd))[1])
+    assert rot.main([str(log)]) == 1
+    assert len(closed) == 1
+
+
+def test_a_log_that_cannot_be_inspected_is_refused_exit_2_never_silent(rot, logdir, capsys):
+    shut = logdir / "shut"
+    (shut / "inner").mkdir(parents=True)
+    (shut / "inner" / "w.log").write_bytes(b"x\n")
+    shut.chmod(0o600)  # no search bit: nothing under it can be looked at
+    try:
+        status = rot.main([str(shut / "inner" / "w.log")])
+    finally:
+        shut.chmod(0o700)
+    assert status == 2
+    assert "cannot be inspected: Permission denied" in capsys.readouterr().err
 
 
 def test_a_symlink_put_in_place_after_the_check_is_not_followed(rot, logdir, monkeypatch):
@@ -345,7 +428,7 @@ def test_a_symlink_put_in_place_after_the_check_is_not_followed(rot, logdir, mon
     monkeypatch.setattr(rot, "check_path", lambda path: os.stat(path))  # the check saw a plain file
     assert rot.main([str(log)]) == 1
     assert target.read_bytes() == b"not a log\n"
-    assert sorted(os.listdir(logdir)) == ["elsewhere.txt", "w.log"]
+    assert listing(logdir) == ["elsewhere.txt", "w.log"]
 
 
 def test_a_log_rotated_by_another_run_since_its_size_was_read_is_not_rotated_again(rot, logdir, monkeypatch):
@@ -360,7 +443,7 @@ def test_a_log_rotated_by_another_run_since_its_size_was_read_is_not_rotated_aga
     monkeypatch.setattr(rot, "check_path", lambda path: Stale)
     assert rot.main([str(log)]) == 0
     assert log.read_bytes() == b"small\n"
-    assert sorted(os.listdir(logdir)) == ["w.log"]
+    assert listing(logdir) == ["w.log"]
 
 
 def test_a_failed_rotation_still_deletes_old_rotated_files(rot, logdir, monkeypatch):
@@ -368,13 +451,16 @@ def test_a_failed_rotation_still_deletes_old_rotated_files(rot, logdir, monkeypa
     log = logdir / "w.log"
     log.write_bytes(b"precious bytes\n")
     write_gz(logdir / "w.log.1.gz", b"old", mtime=1)
+    seen = []
 
     def full_disk(self, data):
+        seen.append(listing(logdir))
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(gzip.GzipFile, "write", full_disk)
     assert rot.main([str(log)]) == 1
-    assert sorted(os.listdir(logdir)) == ["w.log"], "the old file is deleted before the copy is tried"
+    assert len(seen) == 1 and "w.log.1.gz" not in seen[0], "the old file is deleted before the copy is tried: %r" % seen
+    assert listing(logdir) == ["w.log"]
     assert log.read_bytes() == b"precious bytes\n"
 
 
@@ -382,7 +468,7 @@ def test_a_missing_log_still_has_its_old_rotated_files_deleted(rot, logdir):
     write_gz(logdir / "w.log.1.gz", b"old", mtime=1)
     write_gz(logdir / "w.log.2.gz", b"young")
     assert rot.main([str(logdir / "w.log")]) == 0
-    assert sorted(os.listdir(logdir)) == ["w.log.2.gz"]
+    assert listing(logdir) == ["w.log.2.gz"]
 
 
 def test_a_log_in_a_directory_that_does_not_exist_is_nothing_done(rot, logdir):
@@ -396,7 +482,7 @@ def test_the_copy_a_stopped_run_left_is_removed_and_nothing_else(rot, logdir, ca
     for keep in ("w.log.tmp", "w.log.toolongname.tmp", "w.log.zcev5d0o.tmp.keep", "other.log.zcev5d0o.tmp"):
         (logdir / keep).write_bytes(b"not ours")
     assert rot.main([str(log)]) == 0
-    assert sorted(os.listdir(logdir)) == sorted(
+    assert listing(logdir) == sorted(
         ["w.log", "w.log.tmp", "w.log.toolongname.tmp", "w.log.zcev5d0o.tmp.keep", "other.log.zcev5d0o.tmp"])
     assert capsys.readouterr().err.strip() == "removed w.log.zcev5d0o.tmp reason=left by a stopped run"
 
@@ -437,9 +523,39 @@ def test_the_copy_is_on_disk_before_the_log_is_truncated(rot, logdir, monkeypatc
     log = logdir / "w.log"
     log.write_bytes(b"x\n")
     order = []
-    real_fsync, real_sync_directory = os.fsync, rot.sync_directory
-    monkeypatch.setattr(rot.os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
-    monkeypatch.setattr(rot, "sync_directory", lambda d: (order.append("directory:%d" % log.stat().st_size), real_sync_directory(d)))
-    assert rot.main([str(log)]) == 0
-    assert order[0] == "fsync" and order[1] == "directory:2", order
+    real_fsync, real_replace = os.fsync, os.replace
 
+    def fsync(fd):
+        kind = "directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file"
+        order.append("fsync %s log=%d" % (kind, log.stat().st_size))
+        return real_fsync(fd)
+
+    def replace(src, dst):
+        order.append("rename")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(rot.os, "fsync", fsync)
+    monkeypatch.setattr(rot.os, "replace", replace)
+    assert rot.main([str(log)]) == 0
+    assert order == ["fsync file log=2", "rename", "fsync directory log=2"], order
+    assert log.read_bytes() == b""
+
+
+def test_a_directory_that_will_not_sync_is_warned_about_and_the_log_is_still_truncated(rot, logdir, monkeypatch, capsys):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+
+    def no_sync(directory):
+        raise OSError(22, "Invalid argument")
+
+    monkeypatch.setattr(rot, "sync_directory", no_sync)
+    assert rot.main([str(log)]) == 0
+    assert log.read_bytes() == b"" and gzip.decompress((logdir / "w.log.1.gz").read_bytes()) == b"x\n"
+    assert "WARNING w.log directory not synced: Invalid argument; truncating anyway" in capsys.readouterr().err
+
+
+def test_a_stopped_copy_beside_a_missing_log_is_removed(rot, logdir, capsys):
+    (logdir / "w.log.abcdefgh.tmp").write_bytes(b"half a copy")
+    assert rot.main([str(logdir / "w.log")]) == 0
+    assert listing(logdir) == []
