@@ -16,14 +16,17 @@ one copy of the file.
 10 MiB is the size at which a run rotates, checked each time the script runs. It is not a hard limit:
 between runs the live log grows as fast as the service writes, and a rotated file holds all of it.
 
-Every run, for each log, under a lock on the log's directory: it removes the copy a stopped run left
-behind, deletes rotated files that are too many or too old, rotates when the log is at or over the
-size, and deletes again. Each of those steps is tried even when another failed, so a full disk still
-gets its old files deleted, and so does a log that no longer exists. Two runs at once never touch one
-directory together: the second leaves it alone.
+Every run, for each log, under that log's own lock, the file <log>.rotate.lock beside it: it removes the
+copy a stopped run left behind, deletes rotated files that are too many or too old, rotates when the log
+is at or over the size, and deletes again. Each of those steps is tried even when another failed, so a
+full disk still gets its old files deleted, and so does a log that no longer exists. Two runs at once
+never work on one log together: the second leaves it alone. Two logs in one directory never wait on each
+other. The lock file is left in place, mode 0600, owned by whoever ran first, so run the script as the
+user who owns the log. When the lock file cannot be made or opened, the run still deletes old rotated
+files, without the lock, says so and exits 1.
 
-Exit codes: 0 done (or another run holds the directory), 1 a step failed, 2 a path was refused
-(symlink, not a regular file) or no path was given. A refused path never stops the other paths.
+Exit codes: 0 done (or another run holds this log), 1 a step failed, 2 a path was refused (symlink, not
+a regular file, cannot be inspected) or no path was given. A refused path never stops the other paths.
 Standard library only.
 """
 
@@ -159,7 +162,8 @@ def rotate_copy(log, max_bytes):
         try:
             sync_directory(os.path.dirname(log))
         except OSError as exc:
-            # The copy's bytes are on disk under its new name. Leaving the log whole here would copy it again every run.
+            # The copy's bytes are on disk, but its new name may not survive a power loss right now. That small
+            # risk is taken: leaving the log whole here would copy it again on every run, for ever.
             say(f"WARNING {os.path.basename(log)} directory not synced: {exc.strerror}; truncating anyway")
         fh.truncate(0)
     say(f"rotated {os.path.basename(rotated_path(log, 1))} bytes={size}")
@@ -168,7 +172,10 @@ def rotate_copy(log, max_bytes):
 def prune(log, keep, max_days, now):
     """Delete rotated files numbered above keep, and any whose mtime is older than max_days."""
     for number, path in rotated_files(log):
-        st = os.lstat(path)
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            continue  # another run moved or deleted it
         if not stat.S_ISREG(st.st_mode):
             continue
         if number > keep:
@@ -222,7 +229,12 @@ def tend(log, max_bytes, keep, max_days, now):
     try:
         lock = hold(log)
     except OSError as exc:
-        say(f"rotate_log: {base} not locked: {exc.strerror}")
+        # No lock file can be made, as on a full disk. Deleting old files needs none and frees space.
+        say(f"rotate_log: {base} not locked: {exc.strerror}; deleting old rotated files without the lock")
+        try:
+            prune(log, keep, max_days, now)
+        except Exception as inner:
+            say(f"rotate_log: {base} not pruned: {inner}")
         return FAILED
     if lock is None:
         say(f"skipped {base} reason=another run holds it")

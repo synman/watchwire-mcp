@@ -559,3 +559,51 @@ def test_a_stopped_copy_beside_a_missing_log_is_removed(rot, logdir, capsys):
     (logdir / "w.log.abcdefgh.tmp").write_bytes(b"half a copy")
     assert rot.main([str(logdir / "w.log")]) == 0
     assert listing(logdir) == []
+
+
+def test_a_directory_that_cannot_be_listed_is_refused_and_the_next_path_still_runs(rot, logdir, monkeypatch, capsys):
+    monkeypatch.setenv("WATCHWIRE_LOG_MAX_BYTES", "1")
+    dark, good = logdir / "dark", logdir / "good"
+    dark.mkdir()
+    good.mkdir()
+    (good / "w.log").write_bytes(b"g\n")
+    dark.chmod(0o311)  # searchable, so the absent log is seen as absent, but its directory cannot be listed
+    try:
+        status = rot.main([str(dark / "w.log"), str(good / "w.log")])
+    finally:
+        dark.chmod(0o700)
+    assert status == 2
+    assert "cannot be inspected: Permission denied" in capsys.readouterr().err
+    assert (good / "w.log").read_bytes() == b"" and (good / "w.log.1.gz").exists()
+
+
+def test_a_lock_file_that_cannot_be_made_still_gets_old_files_deleted(rot, logdir, monkeypatch, capsys):
+    log = logdir / "w.log"
+    log.write_bytes(b"x\n")
+    write_gz(logdir / "w.log.9.gz", b"old")
+    write_gz(logdir / "w.log.1.gz", b"recent")
+
+    def full_disk(path):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(rot, "hold", full_disk)
+    assert rot.main([str(log)]) == 1
+    assert listing(logdir) == ["w.log", "w.log.1.gz"]
+    err = capsys.readouterr().err
+    assert "rotate_log: w.log not locked: No space left on device; deleting old rotated files without the lock" in err
+    assert "removed w.log.9.gz reason=count" in err
+
+
+def test_a_rotated_file_that_vanishes_during_the_delete_pass_is_passed_over(rot, logdir, monkeypatch):
+    log = logdir / "w.log"
+    write_gz(logdir / "w.log.9.gz", b"old")
+    real = rot.rotated_files
+    monkeypatch.setattr(rot, "rotated_files", lambda path: real(path) + [(8, str(logdir / "w.log.8.gz"))])
+    rot.prune(str(log), 5, 14, time.time())
+    assert listing(logdir) == []
+
+
+def test_the_script_header_describes_the_lock_it_takes(rot):
+    text = " ".join(rot.__doc__.split())
+    assert "<log>.rotate.lock" in text and "another run holds this log" in text
+    assert "lock on the log's directory" not in text and "holds the directory" not in text
