@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -546,6 +547,13 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
     return report
 
 
+def stop(signum, frame):
+    """End the pusher on a stop signal. As process 1 of a container an unhandled SIGTERM is dropped, so
+    without this a stop waits out its whole limit and ends in a kill."""
+    log.info("stop signal=%d", signum)
+    raise SystemExit(0)
+
+
 def dry_run(checks, run=None, now=None, self_pid=None, probes=None):
     for check in checks:
         ok = run_check(check, run=run, now=now, self_pid=self_pid, probes=probes)
@@ -587,6 +595,7 @@ def main(argv=None):
     if cached:
         log.info("loaded %d cached checks", len(cached))
     state = new_state(cached)
+    signal.signal(signal.SIGTERM, stop)
     while True:
         run_cycle(config, state)
         if args.once:

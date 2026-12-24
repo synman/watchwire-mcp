@@ -2,6 +2,7 @@ import ast
 import json
 import logging
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -336,6 +337,21 @@ def test_bad_config_exits_2(tmp_path, caplog):
     with_checks = write_config(tmp_path, checks=[tmux("agent-a")])
     assert watch_push.main(["--config", with_checks, "--once"]) == 2
     assert "config error:" in caplog.text
+
+
+def test_a_stop_signal_ends_the_pusher_cleanly_and_is_logged(tmp_path, monkeypatch, caplog):
+    before = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr(watch_push, "run_cycle", lambda config, state: None)
+    try:
+        assert watch_push.main(["--config", write_config(tmp_path), "--once"]) == 0
+        handler = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert handler is watch_push.stop
+    with caplog.at_level(logging.INFO, logger="watch_push"), pytest.raises(SystemExit) as ended:
+        handler(signal.SIGTERM, None)
+    assert ended.value.code == 0
+    assert "stop signal=%d" % signal.SIGTERM in caplog.text
 
 
 def test_process_check_excludes_pusher_own_line_via_main_path(tmp_path, monkeypatch, capsys):

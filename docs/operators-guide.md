@@ -601,6 +601,7 @@ Log lines. The pusher logs to stderr, and the launchd plist sends stderr to `Sta
 | `cycle node=<node> checks=<n> true=<n> false=<n> pushed=<True or False>` | Every cycle |
 | `checks changed: now <n>` | The count of checks changes. A rename with the same count is not logged. |
 | `push failed: <ExceptionType>` | A push raised. The cycle keeps the old list. |
+| `stop signal=<n>` | The pusher took a stop signal and ended cleanly. It handles `SIGTERM` itself, so a container stop does not wait for a kill. |
 | `bad check list from service` | The push answer has no `checks` list. The old list is kept. |
 | `skipped <n> check items with no usable name` | The answer held items with no name that matches the name rule. They are dropped. |
 | `a check stayed unread <n> cycles in a row; reported false` | One check could not be read for `unread_checks` cycles in a row. It reads false until a read passes. The line names no check: `watch_now` on the node's watch lists what is down. |
