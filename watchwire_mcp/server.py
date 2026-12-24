@@ -722,7 +722,7 @@ def build_server(store):
         watch_sources first for the target keys. Use source timer in place of /loop, a cron job or a
         scheduled wakeup, with the loop's prompt as instructions. A process target holds node (one of the
         served hosts), checks (1 to 128 objects, each with a unique name and a kind of
-        tmux_session, process, heartbeat_file, log_match, changed, probe or json_above) and optional stale_after in seconds,
+        tmux_session, process, heartbeat_file, log_match, changed, probe, json_above or json_value) and optional stale_after in seconds,
         default 300; a check name that the node already holds with another definition is refused.
         WRITE GUARD: with confirmed=True the service starts polling the source and wakes the
         owner by S2 whisper on each change. Without confirmed=True it returns a preview and

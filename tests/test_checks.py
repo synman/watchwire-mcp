@@ -20,11 +20,12 @@ LOG = {"name": "err", "kind": "log_match", "path": "~/app.log", "regex": "ERROR|
 CHG = {"name": "drop", "kind": "changed", "path": "~/drop/*.json"}
 
 
-def test_menu_is_the_seven_kinds_and_the_limits():
+def test_menu_is_the_eight_kinds_and_the_limits():
     assert c.KINDS == {"tmux_session": ("session",), "process": ("match",),
                        "heartbeat_file": ("path", "max_age"), "log_match": ("path", "regex"),
                        "changed": ("path",), "probe": ("probe",),
-                       "json_above": ("path", "key", "value")}
+                       "json_above": ("path", "key", "value"),
+                       "json_value": ("path", "select", "op")}
     assert c.NAME_RE == r"[A-Za-z0-9._:-]{1,64}"
     assert c.MAX_CHECKS == 128
 

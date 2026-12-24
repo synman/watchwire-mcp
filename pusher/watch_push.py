@@ -32,6 +32,7 @@ from watchwire_mcp.checks import (  # noqa: E402
 from watchwire_mcp.config import VERSION, take_secrets  # noqa: E402
 from watchwire_mcp.log_switch import Switch  # noqa: E402
 from watchwire_mcp.mcpcall import Client  # noqa: E402
+from watchwire_mcp.select import parse_select, pick  # noqa: E402
 
 log = logging.getLogger("watch_push")
 
@@ -40,6 +41,7 @@ RETRY_SECONDS = 10
 PS_ARGS = ["ps", "-axo", "pid=,command="]
 LOG_TAIL = 65536
 JSON_FILES = 20
+JSON_MAX = 1048576  # bytes: a json_value file over this is not read
 CHECK_WORKERS = 4  # checks run at once, so one that hangs for RUN_TIMEOUT does not hold up the rest
 
 
@@ -228,6 +230,46 @@ def json_above(path, key, value, where=None):
     return False
 
 
+def json_value(path, select, op, value=None):
+    """True while the value picked from the JSON file at path satisfies op. The whole file is one JSON
+    document. A protected path, a missing, unreadable, oversized or non-JSON file is False for every op.
+    The value is found when select picks exactly one item that is not null; absent means nothing found
+    or null."""
+    if real_path_protected(path):
+        log.warning("check path resolves to a protected location; not read")
+        return False
+    try:
+        steps = parse_select(select)
+        with open(os.path.expanduser(path), "rb") as fh:
+            raw = fh.read(JSON_MAX + 1)
+        if len(raw) > JSON_MAX:
+            raise ValueError("file over JSON_MAX")
+        document = json.loads(raw)
+    except (OSError, ValueError, RecursionError) as exc:
+        log.debug("%s skipped %s", "json_value", type(exc).__name__)
+        return False
+    values = pick(document, steps)
+    if len(values) != 1 or values[0] is None:
+        return op == "absent"
+    found = values[0]
+    if op == "present":
+        return True
+    if op == "absent":
+        return False
+    number = isinstance(found, (int, float)) and not isinstance(found, bool)
+    if number and op == "above":
+        return found > value
+    if number and op == "below":
+        return found < value
+    if number or isinstance(found, (bool, str)):
+        same = _same(found, value)
+        if op == "equals":
+            return same
+        if op == "differs":
+            return not same
+    return False
+
+
 def changed(name, path, baselines):
     """True while the glob's state equals the baseline. No baseline, or one for another path, takes a new one."""
     current = glob_state(path)
@@ -248,6 +290,8 @@ def run_check(check, run=None, now=None, self_pid=None, baselines=None, probes=N
         return log_match(check["path"], check["regex"])
     if kind == "json_above":
         return json_above(check["path"], check["key"], check["value"], check.get("where"))
+    if kind == "json_value":
+        return json_value(check["path"], check["select"], check["op"], check.get("value"))
     if kind == "changed":
         return changed(check["name"], check["path"], {} if baselines is None else baselines)
     if kind == "probe":
@@ -398,9 +442,9 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
             report[name] = False
             continue
         ok = results[name]
-        # Debounce holds a failing check at its healthy value. A log_match or json_above is healthy
-        # at False, so holding it at True would report a match that is not there; it is reported as read.
-        if check["kind"] in ("log_match", "json_above"):
+        # Debounce holds a failing check at its healthy value. A log_match, json_above or json_value is
+        # healthy at False, so holding it at True would report a match that is not there; it is reported as read.
+        if check["kind"] in ("log_match", "json_above", "json_value"):
             report[name] = ok
         else:
             verdict = debounce(fails, name, ok, config["bad_checks"], settled=settled)

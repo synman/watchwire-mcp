@@ -129,6 +129,7 @@ The store is SQLite, from Python's standard library. No database, queue or cache
 | a `tmux_session` check | `tmux`, on the watched node | `pusher/watch_push.py` `tmux_session` |
 | the served `watching` skill, mcp 2.x only | `pyyaml`, which the mcp skills extension imports | `watchwire_mcp/sdk.py` `skills_extension` |
 | the example host probes | Linux with `systemctl` and `journalctl`; `docker` for the container probes | `pusher/probes/host_probes.py` |
+| the account probes | Python 3.10 or newer and the `cswap` command of claude-swap, on the watched node | `pusher/probes/account_probes.py` |
 | `deploy/deploy.sh` | `git` and `ssh` where you run it; Linux with the systemd user manager on the service host | `deploy/deploy.sh` |
 | the container image | a container builder; the image brings Python and `gh`, not `az` | `Dockerfile` |
 | the tests | `pytest`, `pytest-xdist`, `pytest-timeout`, `pyyaml` | `pyproject.toml` `test` extra |
@@ -166,6 +167,8 @@ To reach a real session, replace the example receiver with something that hands 
 | time passes: once, at a clock time, or again and again for a loop of your own | `timer` |
 | a process, session or container dies, a log line appears, a file changes or goes stale | `process` |
 | a test suite gets slower than a limit | `process`, check `json_above` |
+| a value in a JSON file on a node crosses a line, appears or goes away | `process`, check `json_value` |
+| a node leaves its main Claude account, runs out of account room, or a login nears its end | `process`, check `probe` with `pusher/probes/account_probes.py` |
 | a web page or JSON value crosses a line, or a site goes down | `http_probe` |
 | a pull request, issue or release moves | `github`, `stash` |
 | anything new lands in a whole repository | `github` with `kind` `repo` |

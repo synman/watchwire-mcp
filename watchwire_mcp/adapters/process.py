@@ -24,6 +24,14 @@ def _names(target):
     return [c["name"] for c in checks]
 
 
+def _json_value_limit(check):
+    """The wake text of a json_value check: "<select> <op> <value>", or "<select> <op>" for present and absent."""
+    if check["op"] in ("present", "absent"):
+        return "%s %s" % (check["select"], check["op"])
+    value = check["value"][:64] if isinstance(check["value"], str) else check["value"]
+    return "%s %s %s" % (check["select"], check["op"], value)
+
+
 def snapshot(call, target):
     node = target["node"]
     names = _names(target)
@@ -31,6 +39,8 @@ def snapshot(call, target):
     kinds = {c["name"]: c.get("kind") for c in target["checks"]}
     limits = {c["name"]: "%s above %s" % (c["key"], c["value"]) for c in target["checks"]
               if c.get("kind") == "json_above"}
+    limits.update({c["name"]: _json_value_limit(c) for c in target["checks"]
+                   if c.get("kind") == "json_value"})
     extra = {"limits": limits} if limits else {}
     answer = call("report", {"node": node})
     if answer is None or answer["age"] > stale_after:
@@ -45,7 +55,7 @@ def snapshot(call, target):
 
 def advance(old, new):
     """The cursor the engine saves. A pending name (neither down nor up) keeps its old side, so a
-    log_match, json_above or changed edge that happens while the name is pending is still remembered."""
+    log_match, json_above, json_value or changed edge that happens while the name is pending is still remembered."""
     if old["stale"] or new["stale"]:
         return new
     down, up = set(new["down"]), set(new["up"])
@@ -70,7 +80,7 @@ def diff(old, new):
         lines.append("Node %s reporting again" % ref)
     if not new["stale"]:
         kinds = new.get("kinds", {})
-        proc = lambda name: kinds.get(name) not in ("log_match", "changed", "json_above")
+        proc = lambda name: kinds.get(name) not in ("log_match", "changed", "json_above", "json_value")
         lines.extend("Process %s down on %s" % (name, ref)
                      for name in sorted(set(new["down"]) - set(old["down"])) if proc(name))
         lines.extend("Process %s up again on %s" % (name, ref)
@@ -80,7 +90,7 @@ def diff(old, new):
                      and kinds[name] == "log_match")
         lines.extend("Check %s: %s on %s" % (name, new["limits"][name], ref)
                      for name in sorted(set(old["down"]) & set(new["up"]))
-                     if kinds.get(name) == "json_above")
+                     if kinds.get(name) in ("json_above", "json_value"))
         lines.extend("Check %s changed on %s" % (name, ref)
                      for name in sorted(set(old["up"]) & set(new["down"])) if not proc(name)
                      and kinds[name] == "changed")

@@ -11,6 +11,8 @@ import re
 import subprocess
 import sys
 
+from watchwire_mcp.select import parse_select
+
 try:
     from re import _parser as sre_parse
 except ImportError:
@@ -24,8 +26,10 @@ KINDS = {
     "changed": ("path",),
     "probe": ("probe",),
     "json_above": ("path", "key", "value"),
+    "json_value": ("path", "select", "op"),
 }
-OPTIONAL = {"json_above": ("where",)}
+OPTIONAL = {"json_above": ("where",), "json_value": ("value",)}
+JSON_OPS = ("above", "below", "equals", "differs", "present", "absent")
 MAX_WHERE = 5
 WHERE_TEXT_MAX = 200
 NAME_RE = r"[A-Za-z0-9._:-]{1,64}"
@@ -35,7 +39,8 @@ REGEX_MAX = 256
 REGEX_TEXT_MAX = 65536
 REGEX_TIMEOUT = 2.0
 PROTECTED_DIRS = (".claude", ".ssh", ".certs", ".gnupg", ".aws", ".docker", ".kube", ".config", ".azure",
-                  ".password-store", ".gem", ".cargo", ".gcloud", ".terraform.d", ".mozilla", ".pki")
+                  ".password-store", ".gem", ".cargo", ".gcloud", ".terraform.d", ".mozilla", ".pki",
+                  "credentials")
 PROTECTED_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".vault")
 PROTECTED_FILES = (".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".claude.json", ".vault-token",
                    ".htpasswd", ".my.cnf", ".boto", ".s3cfg", ".dockercfg", ".terraformrc", ".gitconfig",
@@ -187,6 +192,26 @@ def _validate_where(check, name):
                          % (name, MAX_WHERE))
 
 
+def _validate_json_value(check, name):
+    steps = parse_select(check["select"], label="check %s select" % name)
+    if "*" in steps:
+        raise ValueError("check %s select may not use [*]" % name)
+    op = check["op"]
+    if op not in JSON_OPS:
+        raise ValueError("check %s op must be above, below, equals, differs, present or absent" % name)
+    if op in ("present", "absent"):
+        if "value" in check:
+            raise ValueError("check %s takes no value with op %s" % (name, op))
+        return
+    value = check.get("value")
+    if op in ("above", "below"):
+        if not _is_number(value) or not math.isfinite(value):
+            raise ValueError("check %s value must be a number" % name)
+    elif not (isinstance(value, bool) or (_is_number(value) and math.isfinite(value))
+              or (isinstance(value, str) and 1 <= len(value) <= 200)):
+        raise ValueError("check %s value must be a string, number or bool" % name)
+
+
 def validate_check(check):
     if not isinstance(check, dict):
         raise ValueError("check must be a JSON object")
@@ -217,7 +242,7 @@ def validate_check(check):
             raise ValueError("check %s key must be 1 to 64 letters, digits, _ . -" % name)
         elif not isinstance(value, str) or not value:
             raise ValueError("check %s %s must be a non-empty string" % (name, field))
-    if kind in ("heartbeat_file", "log_match", "changed", "json_above"):
+    if kind in ("heartbeat_file", "log_match", "changed", "json_above", "json_value"):
         path = check["path"]
         if not path.startswith("~/") or ".." in path.split("/"):
             raise ValueError("check %s path must start with ~/ and have no .. segment" % name)
@@ -225,6 +250,10 @@ def validate_check(check):
             raise ValueError("check %s path reads a protected location" % name)
         if kind != "changed" and kb_topic_file(path):
             raise ValueError("check %s path reads a protected location" % name)
+        if kind == "json_value" and any(ch in path for ch in "*?["):
+            raise ValueError("check %s path may not hold a wildcard" % name)
+    if kind == "json_value":
+        _validate_json_value(check, name)
     if kind in ("changed", "json_above"):
         path = check["path"]
         if "**" in path:

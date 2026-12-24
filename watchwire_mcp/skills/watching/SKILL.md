@@ -49,6 +49,7 @@ Each check has a `name` and a `kind`, plus the fields below. A name is 1 to 64 l
 - `changed`, field `path`: true while the matched files stay as they were. The first run sets the baseline.
 - `probe`, field `probe`: names a probe in the node's pusher config. An unhealthy probe and a failed read both show false. On a down wake, run the probe by hand first.
 - `json_above`, fields `path`, `key` and `value`, optional `where`: true while a key in the newest usable JSON file is above `value`. `where` takes 1 to 5 pairs.
+- `json_value`, fields `path`, `select` and `op`, optional `value`: true while one value picked from a JSON file is `above`, `below`, `equals` or `differs` from `value`, or is `present` or `absent`.
 
 Trap: `json_above` never wakes for a value it cannot read. A missing file, key, null or non-number reads false. Add a `heartbeat_file` check on the same path to catch a missing file.
 
@@ -116,6 +117,7 @@ Process lines:
 - "Node <node> reporting again": a fresh report came after a stale one.
 - "Check <check> matched on <node>": a `log_match` check became true.
 - "Check <check>: <key> above <value> on <node>": a `json_above` check became true.
+- "Check <check>: <select> <op> <value> on <node>": a `json_value` check became true.
 - "Check <check> changed on <node>": a `changed` check became false.
 
 Other lines:

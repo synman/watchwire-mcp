@@ -179,8 +179,8 @@ MCP_ERRORS = [
 
 def test_mcp_formats_and_errors_match_adapter():
     guide = read("docs", "operators-guide.md")
-    adapter = (read("watchwire_mcp", "adapters", "mcp.py") + read("watchwire_mcp", "server.py")
-               + read("watchwire_mcp", "availability.py"))
+    adapter = (read("watchwire_mcp", "adapters", "mcp.py") + read("watchwire_mcp", "select.py")
+               + read("watchwire_mcp", "server.py") + read("watchwire_mcp", "availability.py"))
     troubleshooting = read("docs", "troubleshooting.md")
     for fmt in MCP_FORMATS:
         assert fmt in guide, fmt

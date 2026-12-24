@@ -76,6 +76,7 @@ Then one line per change. The text after `NEW <watch-id> src=process :: ` is wha
 | `NEW <watch-id> src=process :: Node <node> reporting again` | A fresh report arrived after a stale state. |
 | `NEW <watch-id> src=process :: Check <check> matched on <node>` | A `log_match` check went from false to true. Its true-to-false edge is silent. |
 | `NEW <watch-id> src=process :: Check <check>: <key> above <value> on <node>` | A `json_above` check went from false to true. Its true-to-false edge is silent. |
+| `NEW <watch-id> src=process :: Check <check>: <select> <op> <value> on <node>` | A `json_value` check went from false to true. `present` and `absent` show no value. Its true-to-false edge is silent. |
 | `NEW <watch-id> src=process :: Check <check> changed on <node>` | A `changed` check went from true to false. Its false-to-true edge is silent. |
 | `EXPIRED <watch-id> src=process :: watch ended at its end time` | The watch's `days` ran out. The watch is closed. The line begins with `EXPIRED`, not `NEW`. |
 
@@ -102,7 +103,7 @@ What does not wake anyone:
 - The first poll after a watch is added. It records a baseline silently (proof: `engine.py` `_poll_one`, the `old is None` branch).
 - A name absent from a fresh report. It is pending and wakes nobody (proof: `process.py` `snapshot` docstring and `diff`).
 - A check first reported true after being pending. `diff` emits "up again" only for a check that was down (proof: `process.py` `diff`).
-- A `log_match`, `json_above` or `changed` edge during a stale report. A stale report saves no carried state, so an edge in that window is missed (proof: `process.py` `advance`).
+- A `log_match`, `json_above`, `json_value` or `changed` edge during a stale report. A stale report saves no carried state, so an edge in that window is missed (proof: `process.py` `advance`).
 - A `changed` edge made while the pusher is restarting. A restart takes a new `changed` baseline, so the change is missed (proof: `pusher/watch_push.py` `changed`).
 
 Limits, stated plainly:
@@ -462,6 +463,29 @@ A `json_above` check never wakes for a number it cannot read. A missing file, a 
 
 The pusher on that node must be at a version that knows `json_above`. An older one reports the check false, so it never wakes.
 
+## JSON value checks
+
+A `json_value` check reads one JSON file on the node, picks one value and tests it. Use it for a state file a job rewrites in place: a queue depth, a status word, a key that should exist. `json_above` stays the choice for the newest of many run files.
+
+```json
+{"watch_id": "agent-a-state", "source": "process", "owner": "<session>@node-a",
+ "target": {"node": "node-a", "checks": [
+   {"name": "queue-deep", "kind": "json_value", "path": "~/.agent-a/state.json",
+    "select": "queue.depth", "op": "above", "value": 100},
+   {"name": "job-failed", "kind": "json_value", "path": "~/.agent-a/state.json",
+    "select": "jobs[0].state", "op": "equals", "value": "failed"}]}, "confirmed": false}
+```
+
+- Write the check so that true is the thing to be woken for. It wakes when it goes from false to true, and its way back is silent.
+- `select` names one value: keys joined by dots, with `[n]` for a list item. `[*]` is refused.
+- `op` is `above`, `below`, `equals`, `differs`, `present` or `absent`. The first four take `value`.
+- A file the pusher cannot read is false for every `op`: missing, unreadable, over 1 MiB, not JSON, or a protected path. So a check never wakes for a file that went away. Add a `heartbeat_file` check on the same path when a stale or missing file is itself a fault.
+- A value that is missing or `null` is false, except for `absent`, which is true. An `absent` check on a missing file is still false.
+- It is reported as read, with no debounce, so one bad reading wakes.
+- A state already true when the watch starts wakes nobody until it has been false once.
+
+Proof: `watchwire_mcp/checks.py` `_validate_json_value`; `pusher/watch_push.py` `json_value`; `watchwire_mcp/adapters/process.py` `diff`; `tests/test_json_value.py`. The pusher on that node must be at a version that knows `json_value`; an older one reports the check false.
+
 ## Configurable hosts and paths
 
 The code names no site, so one build serves any. `WATCHWIRE_HOSTS` (served node names) and `WATCHWIRE_SENDER` (wake whisper sender) are required: without them the service refuses to start (`watchwire_mcp/config.py` `missing_settings`). Optional: `WATCHWIRE_OWNER` (who agents are told to ask), `WATCHWIRE_ISAAC_ROOT` (isaac checkout), `WATCHWIRE_BIND` (listen address) and `WATCHWIRE_ADMIN_TOKEN` (token instead of the vault entry). The service reads `WATCHWIRE_ADMIN_TOKEN`, `WATCHWIRE_RELAY_BEARER` and `WATCHWIRE_PROBE_BASIC_AUTH` once at start and removes them from its environment, so `gh` and any other subprocess never inherit them, though when they come from the environment, the start-time block in `/proc/<pid>/environ` still holds them. A container can get them as files under `/run/secrets` instead, which the service copies into its environment at start (proof: `watchwire_mcp/config.py` `load_secret_files`), so neither `docker inspect` nor that start-time block holds them. The MCP client the service and the pusher share never follows a redirect, so the bearer is never resent to another host; a 3xx answer is an error (`watchwire_mcp/mcpcall.py` `_OPENER`).
@@ -510,6 +534,28 @@ The service runs on the host it would have to report on, so it cannot report tha
 
 Every external command runs with an argv list, no shell, and an 8 s timeout. A timeout or a missing program exits 2. A journal read that prints no lines exits 2: a user outside the `systemd-journal` or `adm` group sees only its own journal, so the kernel lines would be missing, not clean. Run the pusher as a user in one of those groups, and in the `docker` group for `containers-healthy`. Exit 1 and exit 2 both reach the service as `false`, so a woken owner runs the probe by hand first to tell a sick host from a broken probe.
 
+## Account probes
+
+`pusher/probes/account_probes.py` is a stdlib script a `probe` check can run on a node that rotates Claude accounts with claude-swap, the `cswap` switcher. It needs Python 3.10 or newer. Each run makes one read, `cswap list --json`, and prints one reason line that names accounts by number only. It never switches an account and never reads the switcher's account list file or credentials. Name it in the pusher config's `probes` map as an absolute-path argv, for example `["/usr/bin/python3", "/opt/watchwire-mcp/pusher/probes/account_probes.py", "return-on-time", "2", "5", "/var/tmp/accounts-return.json"]`.
+
+| Subcommand | Args | Exit 0 (healthy) | Exit 1 (unhealthy) |
+|---|---|---|---|
+| `on-account` | `N` | account `N` is the active one | another account is active |
+| `return-on-time` | `N MINUTES STATE_PATH` | account `N` is active, is not ready, or has been ready for `MINUTES` or less | account `N` has been ready for over `MINUTES` and is still not active |
+| `capacity` | none | at least one account with fresh usage is ready | every account is at a line |
+| `healthy` | `DAYS` | every usage status is `ok` and no login ends within `DAYS` | a usage status is not `ok`, or a login ends within `DAYS` |
+| `will-last` | optional window name | the active account's weekly window, or the named per-model window, is not projected to run out before its reset | it is projected to run out |
+
+Exit 2 is a bad argument or a failed read: `cswap` missing, timed out, a non-zero exit, an answer that is not `schemaVersion` 1, usage older than `--max-age`, or an account number that is not listed. `N` is a whole number of 1 or more.
+
+Ready means the usage status is `ok` and every window the switcher's engine counts is under its line: the 5 hour window, the weekly window, and each per-model weekly window its `autoswitch.model` setting names. The probe reads the lines and that setting with `cswap config get`, so it agrees with the engine. A window that has reset has no row and reads as ready. Options override the settings: `--line N` (5 hour line), `--weekly-line N` (every weekly window), `--models TEXT` (comma-separated window names, or `all`), `--max-age SECONDS` (default 1800) and `--cswap PATH`.
+
+`return-on-time` keeps one stamp file at `STATE_PATH`, holding the time account `N` first read ready. It removes the file when the account is active or not ready. Give it 5 minutes or more: the engine rests after a switch, and ready only means under the line, so a shorter wait reports that rest as a fault. An account with its own switch-away point is still judged against the global line; pass `--line` in that probe's argv to match it.
+
+Exit 1 and exit 2 both reach the service as `false`, so a woken owner runs the argv by hand first. Who should own each watch: an owner on the same node may have no account left to run on when `capacity` goes down, so own that check from another node or name a person in the watch's instructions.
+
+Proof: `pusher/probes/account_probes.py` (`_ready`, `_lines`, `return_on_time`); `tests/test_account_probes.py`. Update this section when a subcommand, an option or the ready test changes.
+
 ## Node-local probes
 
 A node-local probe is a script that lives only on one pusher node, outside this repository, and is named in that node's `probes` map. It is a stopgap for a check no source serves yet. It cannot be requested: `watch_add` sends only the probe name, so the script, its `probes` entry and a pusher restart are hand steps on that node, and the watch goes stale when that node is down. The lasting fix is a service source, after which the node-local probe is retired.
@@ -534,7 +580,7 @@ The launchd commands below are standard launchd usage. The label is whatever the
 - **A check list change needs no restart.** Each push answer replaces the list the next cycle runs (proof: `watch_push.py` `run_cycle`).
 - **Restart after a code change.** The code is loaded at start, so a pull of this checkout needs a restart too.
 
-Check kinds the pusher runs (proof: `watchwire_mcp/checks.py` `KINDS`; `pusher/watch_push.py` `run_check`): `tmux_session` is true when `tmux has-session` exits 0; `process` is true when a process command line contains `match`, excluding the pusher itself; `heartbeat_file` is true when the file was modified within `max_age` seconds; `log_match` is true when the last 64 KiB of `path` match `regex`, and false when the file is missing; `changed` is true while the glob `path` still matches the baseline the pusher took on the check's first run. Its path may hold glob characters in at most 2 of its `/` parts, and `**` is refused (proof: `watchwire_mcp/checks.py` `validate_check`). A new `changed` baseline is taken after a path change or a pusher restart, so a change made during a pusher restart is missed. A `changed` check stays false until a pusher restart or a path change takes a new baseline, so it wakes once per baseline. Each `log_match` regex search runs in a child process killed after 2 s; a timed-out search logs the WARNING `owner regex timed out after 2.0 s` and reads as no match. `probe` is true when the command the pusher config's `probes` map names exits 0 within 10 s; a name missing from the map is false. `json_above` is true when the number at `key` is above `value` in the newest usable file of the glob `path`: a usable file's last line, within its last 64 KiB, is a JSON object that holds a number at `key` and equals every pair in `where`. Only the 20 newest files are read, and none usable is false (proof: `pusher/watch_push.py` `json_above`). See Slow test suites above.
+Check kinds the pusher runs (proof: `watchwire_mcp/checks.py` `KINDS`; `pusher/watch_push.py` `run_check`): `tmux_session` is true when `tmux has-session` exits 0; `process` is true when a process command line contains `match`, excluding the pusher itself; `heartbeat_file` is true when the file was modified within `max_age` seconds; `log_match` is true when the last 64 KiB of `path` match `regex`, and false when the file is missing; `changed` is true while the glob `path` still matches the baseline the pusher took on the check's first run. Its path may hold glob characters in at most 2 of its `/` parts, and `**` is refused (proof: `watchwire_mcp/checks.py` `validate_check`). A new `changed` baseline is taken after a path change or a pusher restart, so a change made during a pusher restart is missed. A `changed` check stays false until a pusher restart or a path change takes a new baseline, so it wakes once per baseline. Each `log_match` regex search runs in a child process killed after 2 s; a timed-out search logs the WARNING `owner regex timed out after 2.0 s` and reads as no match. `probe` is true when the command the pusher config's `probes` map names exits 0 within 10 s; a name missing from the map is false. `json_above` is true when the number at `key` is above `value` in the newest usable file of the glob `path`: a usable file's last line, within its last 64 KiB, is a JSON object that holds a number at `key` and equals every pair in `where`. Only the 20 newest files are read, and none usable is false (proof: `pusher/watch_push.py` `json_above`). See Slow test suites above. `json_value` is true while the one value `select` picks from the JSON file at `path` meets `op`; a file it cannot read is false for every `op` (proof: `pusher/watch_push.py` `json_value`). See JSON value checks above.
 
 Protected paths. The pusher refuses to read a protected location under `~/` (`checks.py` `_protected`). The list is a best-effort denylist, not a full one. The one exception under `.claude` is one knowledge topic file, `~/.claude/kb-store/knowledge/<key>.md` or `~/.claude/kb-store-<host>/knowledge/<key>.md`, for a `changed` check only. It has no glob, no hidden name and no `tracker` in the file name. Like every `changed` check, it wakes once per baseline, on the first edit after the watch starts. Re-add the watch to re-arm it. To be woken on every edit, use the `kb` source instead. A `json_above` check has its own exception: test timings, `~/.claude/test-timings/<suite>/run-*.jsonl`, with a plain suite name (`checks.py` `timings_file`). Browser profiles under `Library/Application Support`, `~/.local/share/keyrings` and app token files are not on it. A path that resolves outside home, and a hardlink, are left to the operating system's own permissions, so the list never covers the whole disk. A symlink swapped between the check and the open can still be read. Using that needs local write access as the pusher user, so it is out of scope.
 

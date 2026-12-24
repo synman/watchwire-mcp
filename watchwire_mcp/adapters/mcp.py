@@ -19,6 +19,9 @@ import time
 from watchwire_mcp import config
 from watchwire_mcp.adapters import azure
 from watchwire_mcp.engine import HTTP_429_TEXT
+# Re-exported: the select grammar moved to watchwire_mcp.select; these names still resolve from here.
+from watchwire_mcp.select import (  # noqa: F401
+    MAX_SELECT_CHARS, MAX_VALUES, SELECT_PART, SELECT_STEP, parse_select, pick)
 
 log = logging.getLogger(__name__)
 
@@ -33,17 +36,12 @@ KINDS = azure.KINDS
 TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 LOG_TOOL_NAME = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 MAX_ARGUMENT_CHARS = 4000
-MAX_SELECT_CHARS = 120
-MAX_VALUES = 1000
 MAX_STARTS_WITH = 10
 MAX_START_CHARS = 40
 # An argument named for one of these could carry a credential. A watch target is stored and
 # listed, so it may hold none.
 SECRET_WORDS = ("token", "secret", "password", "credential", "apikey", "api_key", "bearer",
                 "cookie", "authorization", "passwd", "pwd")
-# select grammar: dot-separated parts; each part is a key, then any number of [*] or [n].
-SELECT_PART = re.compile(r"([A-Za-z0-9_-]*)((?:\[\*\]|\[\d{1,4}\])*)")
-SELECT_STEP = re.compile(r"\[(\*|\d+)\]")
 # The azure source's syntax-tree walker for expr predicates. It walks a checked tree; it runs no code.
 _walk_tree = azure._eval
 
@@ -74,43 +72,6 @@ def _keys(value):
     elif isinstance(value, list):
         for item in value:
             yield from _keys(item)
-
-
-def parse_select(text):
-    """The steps of a select path: a key name, "*" for every item of a list, or an int index.
-    Raises ValueError unless text is dot-separated parts such as rows[*].status_set[*]."""
-    if not isinstance(text, str) or not text or len(text) > MAX_SELECT_CHARS:
-        raise ValueError("mcp select must be 1 to %d characters" % MAX_SELECT_CHARS)
-    steps = []
-    for part in text.split("."):
-        match = SELECT_PART.fullmatch(part)
-        if not match or not part:
-            raise ValueError("mcp select must be keys and [*] or [n], joined by dots: %s" % part[:40])
-        if match.group(1):
-            steps.append(match.group(1))
-        for step in SELECT_STEP.findall(match.group(2)):
-            steps.append("*" if step == "*" else int(step))
-    return steps
-
-
-def pick(value, steps):
-    """The values a select path finds in value, as a list. A key or index that is absent finds nothing."""
-    found = [value]
-    for step in steps:
-        out = []
-        for item in found:
-            if step == "*":
-                if isinstance(item, list):
-                    out.extend(item)
-            elif isinstance(step, int):
-                if isinstance(item, list) and step < len(item):
-                    out.append(item[step])
-            elif isinstance(item, dict) and step in item:
-                out.append(item[step])
-        if len(out) > MAX_VALUES:
-            raise RuntimeError("mcp select found over %d values; narrow it" % MAX_VALUES)
-        found = out
-    return found
 
 
 def _parse_expr(text):

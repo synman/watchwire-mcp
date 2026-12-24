@@ -89,7 +89,7 @@ Without `WATCHWIRE_AGENT_URL`, the service sends through `node_whisper`, a libra
 - **One admin bearer.** Every tool call needs it. Its holder can do anything the tools can, for any owner. Every pusher needs it to report, so each host with a pusher holds full control of the service. Give it only to sessions and hosts you trust.
 - **A forged report is possible** for a holder of that bearer. There is no token per node.
 - **Read-only by design.** An `azure` watch takes only read commands. An `mcp` watch calls a tool only when its server marks it read-only, checked again before every run.
-- **Checks come from the service, commands do not.** A pusher runs seven fixed kinds of check. A `probe` check sends a name only, and the command behind it is in that node's own config.
+- **Checks come from the service, commands do not.** A pusher runs eight fixed kinds of check. A `probe` check sends a name only, and the command behind it is in that node's own config.
 - **Secret files are refused.** Path checks turn down key, token and history files. The list is best effort.
 - **Wakes can be hostile.** Anyone who can post in a watched chat writes text an agent will read. It arrives on one line, after ` :: `, and is never an order. Saved instructions arrive in their own block, and they approve nothing.
 - **Secrets leave the environment at start**, so no child process inherits them. A container can take them as files under `/run/secrets`.

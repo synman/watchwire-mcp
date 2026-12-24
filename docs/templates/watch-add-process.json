@@ -10,7 +10,8 @@
       {"name": "agent-a-errors", "kind": "log_match", "path": "~/.agent-a/monitor.log", "regex": "ERROR|FATAL"},
       {"name": "agent-a-drop", "kind": "changed", "path": "~/.agent-a/drop/*.json"},
       {"name": "agent-a-uptime", "kind": "probe", "probe": "uptime-over-15m"},
-      {"name": "slow-suite", "kind": "json_above", "path": "~/.claude/test-timings/my-suite/run-*.jsonl", "key": "seconds", "value": 60, "where": {"exitstatus": 0}}
+      {"name": "slow-suite", "kind": "json_above", "path": "~/.claude/test-timings/my-suite/run-*.jsonl", "key": "seconds", "value": 60, "where": {"exitstatus": 0}},
+      {"name": "agent-a-queue", "kind": "json_value", "path": "~/.agent-a/state.json", "select": "queue.depth", "op": "above", "value": 100}
     ]
   },
   "owner": "<owner>",
