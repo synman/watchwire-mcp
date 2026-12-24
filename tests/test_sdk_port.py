@@ -439,6 +439,33 @@ def test_refusing_keeps_name_doc_and_signature_on_a_tool(store):
     assert isinstance(info.value.__cause__, ValueError)
 
 
+@pytest.mark.parametrize("kind", [ValueError, PermissionError, KeyError], ids=lambda kind: kind.__name__)
+@pytest.mark.parametrize("shape", ["sync", "async"])
+def test_each_refusal_a_tool_raises_reaches_the_caller_as_a_tool_error_with_its_own_text(kind, shape):
+    # The store raises KeyError(watch_id) for a watch that is not there. Its text is the id, never repr's quotes.
+    def plain(watch_id: str) -> dict:
+        raise kind(watch_id)
+
+    async def waited(watch_id: str) -> dict:
+        raise kind(watch_id)
+
+    wrapped = sdk.refusing(plain if shape == "sync" else waited)
+    with pytest.raises(sdk.ToolError) as info:
+        if shape == "sync":
+            wrapped("w-1")
+        else:
+            asyncio.run(wrapped("w-1"))
+    assert str(info.value) == "w-1" and type(info.value.__cause__) is kind
+
+
+def test_an_error_that_is_no_refusal_is_not_turned_into_one():
+    def plain() -> dict:
+        raise RuntimeError("broken")
+
+    with pytest.raises(RuntimeError):
+        sdk.refusing(plain)()
+
+
 def test_build_server_fails_loudly_when_the_registry_is_missing(store, monkeypatch):
     monkeypatch.setattr(server.sdk, "registered_tools", lambda mcp: mcp._tool_manager.no_such_registry)
     with pytest.raises(AttributeError, match="no_such_registry"):
