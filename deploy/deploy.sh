@@ -340,8 +340,11 @@ ss -Htlnp "sport = :$1" | grep -q "pid=$2," || { echo "the listener on :$1 is no
 step "probe: the state directory holds the database and the log said it started"
 remote 'port="$1"; state="$2"
 test -s "$HOME/$state/watchwire.db" || { echo "no database at ~/$state/watchwire.db"; exit 1; }
-tail -n 200 "$HOME/$state/watchwire-mcp.log" | grep -q "watchwire-mcp starting port=$port" \
-    || { echo "~/$state/watchwire-mcp.log has no starting-port=$port line in its last 200"; exit 1; }
+log="$HOME/$state/watchwire-mcp.log"
+# A rotation between the start and this probe empties the log, so the newest rotated file is read too.
+{ tail -n 200 "$log"; if [ -f "$log.1.gz" ]; then gzip -dc "$log.1.gz" | tail -n 200; fi; } \
+    | grep -q "watchwire-mcp starting port=$port" \
+    || { echo "~/$state/watchwire-mcp.log and its newest rotated file have no starting-port=$port line in their last 200"; exit 1; }
 echo "    database present; log shows watchwire-mcp starting port=$port"' "$PORT" "$REMOTE_STATE"
 
 trap - EXIT

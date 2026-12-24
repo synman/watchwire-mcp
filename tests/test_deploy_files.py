@@ -270,6 +270,28 @@ def test_the_pusher_rotation_examples_hold_the_settings_and_the_hourly_schedule(
     assert "<string>&lt;stderr-log-path&gt;</string>" in plist
 
 
+@pytest.mark.parametrize("where", ["live log", "newest rotated file", "nowhere"])
+def test_the_start_line_probe_reads_the_newest_rotated_file_too(tmp_path, where):
+    # Runs the probe's own shell text, cut from deploy.sh, against a state directory made here.
+    import gzip
+    import re
+    import subprocess
+    text = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy", "deploy.sh"),
+                encoding="utf-8").read()
+    found = re.search(r"log said it started\"\nremote '(.*?)' \"\$PORT\" \"\$REMOTE_STATE\"", text, re.S)
+    assert found, "the probe step moved; point this test at it"
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "watchwire.db").write_bytes(b"x")
+    line = b"2026-01-01 00:00:00,000 INFO watchwire_mcp.server watchwire-mcp starting port=8791\n"
+    (state / "watchwire-mcp.log").write_bytes(line if where == "live log" else b"")
+    if where == "newest rotated file":
+        (state / "watchwire-mcp.log.1.gz").write_bytes(gzip.compress(line))
+    done = subprocess.run(["bash", "-c", found.group(1), "probe", "8791", "state"],
+                          env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]}, capture_output=True, text=True)
+    assert (done.returncode == 0) == (where != "nowhere"), done.stdout + done.stderr
+
+
 def test_container_logs_rotate_by_the_runtime_json_file_caps(service):
     # The container runtime keeps the log, not rotate_log.py: cap it at 10 MiB and 5 files, as the docs say,
     # with the rotated files compressed.

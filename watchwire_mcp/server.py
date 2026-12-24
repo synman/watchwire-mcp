@@ -238,6 +238,9 @@ def _check_process_target(target, store):
 
 # What the 403 layer takes from a caller with no valid bearer. It reads the body before the SDK app
 # does, so the SDK's own cap never sees it. Every tool here needs the bearer and no call body is large.
+# The web server's own access line holds the request's path and whole query, which a caller with no bearer
+# chooses, so it is off. The service's own lines say which tool ran and what was refused.
+UVICORN_LOGGING = {"log_level": "info", "access_log": False}
 TOKENLESS_MAX_BODY = 1024 * 1024
 TOKENLESS_BODY_SECONDS = 30.0
 # All such bodies the layer holds at one moment, over every connection. One caller can open many.
@@ -473,7 +476,7 @@ def build_server(store):
 
     from pydantic import Field
 
-    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.12", SKILLS_DIR)
+    mcp = sdk.make_server("watchwire-mcp", instructions(), "0.3.13", SKILLS_DIR)
     sdk.bind_transport_security(mcp, transport_security())
 
     @mcp.tool(name="watch_sources", annotations={"title": "Watch Sources", "readOnlyHint": True})
@@ -1053,7 +1056,7 @@ def main():
     thread.start()
     log.info("watchwire-mcp starting port=%s", config.port())
     try:
-        uvicorn.run(app, host=config.bind(), port=config.port(), log_level="info")
+        uvicorn.run(app, host=config.bind(), port=config.port(), **UVICORN_LOGGING)
     finally:
         stop.set()
         thread.join(timeout=30)

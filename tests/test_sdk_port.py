@@ -202,6 +202,39 @@ def test_a_tool_crash_is_logged_by_type_only_on_both_sdks(live, monkeypatch, deb
                    for record in caplog.records), "the SDK's own crash line must have been reached and withheld"
 
 
+def test_a_tokenless_request_leaves_no_line_holding_its_query(store, monkeypatch, caplog, capfd):
+    # Started with the service's own web server settings, at INFO as the service runs.
+    import urllib.error
+    import urllib.request
+    port = free_port()
+    monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "127.0.0.1:%d" % port)
+    app = server.build_http_app(server.build_server(store), server.AdminTokenGate(TOKEN_HASH))
+    uv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, **server.UVICORN_LOGGING))
+    thread = threading.Thread(target=uv.run, daemon=True)
+    caplog.set_level(logging.INFO)
+    thread.start()
+    try:
+        deadline = time.time() + 10
+        while not uv.started and time.time() < deadline:
+            time.sleep(0.05)
+        assert uv.started
+        for method, data in (("GET", None), ("POST", b"{}")):
+            request = urllib.request.Request("http://127.0.0.1:%d/mcp?next=QUERYMARK5" % port, data=data, method=method,
+                                             headers={"Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(request, timeout=10).read()
+            except urllib.error.HTTPError as answer:
+                answer.read()
+    finally:
+        uv.should_exit = True
+        thread.join(10)
+    printed = capfd.readouterr()
+    lines = [logging.Formatter().format(record) for record in caplog.records]
+    assert "QUERYMARK5" not in printed.out + printed.err + "\n".join(lines)
+    assert any("Uvicorn running" in line or "Started server" in line for line in lines + [printed.err, printed.out]), \
+        "the web server's own start line must have been reached, so the log was being read"
+
+
 @pytest.mark.parametrize("header", ["Host", "Origin"])
 def test_a_refused_host_or_origin_never_reaches_the_log(live, debug_logging, header):
     import urllib.error
@@ -371,7 +404,7 @@ def test_mcpcall_checks_and_config_import_without_mcp():
 def test_build_server_version_security_and_tool_names(store, monkeypatch):
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", "watch.example.test,127.0.0.1:1")
     mcp = server.build_server(store)
-    assert sdk_names.server_version(mcp) == "0.3.12"
+    assert sdk_names.server_version(mcp) == "0.3.13"
     security = sdk_names.transport_security(mcp)
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_hosts == ["watch.example.test", "127.0.0.1:1"]
