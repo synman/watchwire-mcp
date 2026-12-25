@@ -568,7 +568,7 @@ def _free_port() -> int:
 
 
 def _server_env(switch_file: Path, port: int) -> dict:
-    env = {key: value for key, value in os.environ.items() if not key.startswith("WATCHWIRE_")}
+    env = log_checks.Env((key, value) for key, value in os.environ.items() if not key.startswith("WATCHWIRE_"))
     env.update(WATCHWIRE_HOSTS="node-a,node-b", WATCHWIRE_SENDER="watchwire-relay@node-b",
                WATCHWIRE_OWNER="ops@node-a", WATCHWIRE_ADMIN_TOKEN="test-token-" + "1" * 21,
                WATCHWIRE_PORT=str(port), WATCHWIRE_BIND="127.0.0.1", WATCHWIRE_DB=str(switch_file.parent / "w.db"),
@@ -616,7 +616,7 @@ def _program(switch_file: Path):
     checks_file.write_text(json.dumps([absent]), encoding="utf-8")  # one check, no network: its file is absent
     argv = [sys.executable, str(ROOT / "pusher" / "watch_push.py"), "--config", str(config_file),
             "--dry-run", "--checks", str(checks_file)]
-    env = dict(os.environ, WATCHWIRE_PUSH_LOG_SWITCH=str(switch_file))
+    env = log_checks.Env(os.environ, WATCHWIRE_PUSH_LOG_SWITCH=str(switch_file))
     return argv, env, None
 
 
