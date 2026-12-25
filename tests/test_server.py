@@ -12,7 +12,7 @@ import threading
 import time
 import types
 import urllib.error
-from contextlib import closing
+from contextlib import closing, suppress
 
 import pytest
 import uvicorn
@@ -685,7 +685,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.5.7"
+    assert sdk_names.server_version(mcp) == "0.5.8"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -1247,6 +1247,71 @@ def test_main_refuses_relay_bearer_equal_to_admin_token(tmp_path, monkeypatch, c
     assert messages == ["relay bearer equals the admin token, refusing to start"]
 
 
+def run_main_with_a_vault_relay(tmp_path, monkeypatch, caplog, held, given=None):
+    """main over a made-up vault: (the relay hash the app got, the bearer each wake sends, entries read, errors)."""
+    from watchwire_mcp import poller
+
+    read, hashes = [], []
+
+    def get_secret_value(entry):
+        read.append(entry)
+        if isinstance(held, Exception):
+            raise held
+        return held
+
+    core = types.ModuleType("vault_secrets.core")
+    core.get_secret_value = get_secret_value
+    monkeypatch.setitem(sys.modules, "vault_secrets", types.ModuleType("vault_secrets"))
+    monkeypatch.setitem(sys.modules, "vault_secrets.core", core)
+    monkeypatch.setenv("WATCHWIRE_AGENT_URL", AGENT_URL)
+    monkeypatch.setenv("WATCHWIRE_ADMIN_TOKEN", TOKEN)
+    monkeypatch.setenv("WATCHWIRE_RELAY_BEARER_ENTRY", " relay-entry ")
+    if given is None:
+        monkeypatch.delenv("WATCHWIRE_RELAY_BEARER", raising=False)
+    else:
+        monkeypatch.setenv("WATCHWIRE_RELAY_BEARER", given)
+    monkeypatch.setenv("WATCHWIRE_DB", str(tmp_path / "vault-relay.db"))
+    monkeypatch.setattr(config, "_secrets", None)
+    monkeypatch.setattr(config, "setup_logging", lambda: None)
+    monkeypatch.setattr(server, "build_server", lambda store: object())
+    monkeypatch.setattr(server, "build_http_app", lambda mcp, gate, relay_hash=None: hashes.append(relay_hash))
+    monkeypatch.setattr(poller, "patch_github", lambda: None)
+    monkeypatch.setattr(poller, "patch_process", lambda store: None)
+    monkeypatch.setattr(poller, "start_runtime", lambda token: None)
+    monkeypatch.setattr(poller, "Poller", lambda store, send: types.SimpleNamespace(run=lambda stop: None))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    caplog.set_level(logging.DEBUG, logger="watchwire_mcp")
+    with suppress(SystemExit):
+        server.main()
+    assert "vault-held" not in caplog.text, "a value read from the vault reached the log"
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    return (hashes[0] if hashes else None), config.relay_bearer(), read, errors
+
+
+def test_main_reads_the_relay_bearer_from_the_vault_entry_it_is_told(tmp_path, monkeypatch, caplog):
+    """The app that checks the agent's calls and the sender of each wake must hold the same bearer."""
+    held = "vault-held-" + "v" * 32
+    got = run_main_with_a_vault_relay(tmp_path, monkeypatch, caplog, held + "\n")
+    assert got == (hashlib.sha256(held.encode("utf-8")).hexdigest(), held, ["relay-entry"], [])
+
+
+def test_a_relay_bearer_given_to_the_process_wins_and_the_vault_is_not_read(tmp_path, monkeypatch, caplog):
+    given = "given-" + "g" * 34
+    got = run_main_with_a_vault_relay(tmp_path, monkeypatch, caplog, "vault-held-" + "v" * 32, given)
+    assert got == (hashlib.sha256(given.encode("utf-8")).hexdigest(), given, [], [])
+
+
+@pytest.mark.parametrize("held, reason", [
+    (None, "relay bearer unavailable"), ("", "relay bearer unavailable"), (" \n", "relay bearer unavailable"),
+    (OSError("vault-held path"), "relay bearer unavailable"), ("vault-held", "relay bearer too short"),
+    (TOKEN, "relay bearer equals the admin token")],
+    ids=["none", "empty", "blank", "unreadable", "short", "admin"])
+def test_main_refuses_to_start_on_a_vault_entry_that_holds_no_usable_bearer(
+        tmp_path, monkeypatch, caplog, held, reason):
+    got = run_main_with_a_vault_relay(tmp_path, monkeypatch, caplog, held)
+    assert (got[0], got[2], got[3]) == (None, ["relay-entry"], [reason + ", refusing to start"])
+
+
 def test_main_refuses_invalid_agent_url(tmp_path, monkeypatch, caplog):
     messages = run_main_refused(tmp_path, monkeypatch, caplog, TOKEN, RELAY,
                                 agent="http://10.0.0.5:24999")
@@ -1355,9 +1420,8 @@ def test_deliver_declared_over_65536_is_413_and_body_never_read(store, monkeypat
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", WATCH_HOST)
     app = server.build_http_app(server.build_server(store), server.AdminTokenGate(TOKEN_HASH),
                                 RELAY_HASH)
-    status, reads = asgi_deliver(app, [(b"content-length", b"70000")], [b"x" * 70000])
-    assert status == 413
-    assert reads == 0
+    assert asgi_deliver(app._app, [(b"content-length", b"70000")], [b"x" * 70000]) == (413, 0), "the refusal itself reads nothing"
+    assert asgi_deliver(app, [(b"content-length", b"70000")], [b"x" * 70000]) == (413, 1), "the outermost layer drops what was sent"
 
 
 def test_deliver_with_the_shared_tokenless_count_full_is_503_not_500(store, monkeypatch):
@@ -1385,9 +1449,8 @@ def test_deliver_non_numeric_content_length_is_413_and_body_never_read(store, mo
     monkeypatch.setenv("WATCHWIRE_ALLOWED_HOSTS", WATCH_HOST)
     app = server.build_http_app(server.build_server(store), server.AdminTokenGate(TOKEN_HASH),
                                 RELAY_HASH)
-    status, reads = asgi_deliver(app, [(b"content-length", b"abc")], [b"x" * 10])
-    assert status == 413
-    assert reads == 0
+    assert asgi_deliver(app._app, [(b"content-length", b"abc")], [b"x" * 10]) == (413, 0), "the refusal itself reads nothing"
+    assert asgi_deliver(app, [(b"content-length", b"abc")], [b"x" * 10]) == (413, 1), "the outermost layer drops what was sent"
 
 
 FAKE_SECRET_VALUES = {

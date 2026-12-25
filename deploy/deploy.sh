@@ -19,6 +19,8 @@
 #   WATCHWIRE_DEPLOY_MCP_URLS    comma list of name=url for MCP servers at their own address (default empty: none)
 #   WATCHWIRE_DEPLOY_AGENT_TAGS comma list of agent chat tags with no hyphen (default empty: none)
 #   WATCHWIRE_DEPLOY_TIMER_FLOOR shortest repeat a timer may have, such as 4h (default empty: none)
+#   WATCHWIRE_DEPLOY_AGENT_URL   base url of the agent that delivers each wake (default empty: isaac's node_whisper)
+#   WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY  vault entry that holds the bearer for that agent (required with the url)
 #   WATCHWIRE_DEPLOY_PROBE_HOSTS comma list of hosts an http_probe watch may reach (default empty: none)
 #   WATCHWIRE_DEPLOY_HOSTS       comma list of the node names the service serves (required)
 #   WATCHWIRE_DEPLOY_SENDER      session@host each wake is sent from (required)
@@ -95,6 +97,11 @@ SENDER="${WATCHWIRE_DEPLOY_SENDER:-}"
 [[ "$SENDER" =~ ^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_SENDER is not session@host"; exit 2; }
 OWNER="${WATCHWIRE_DEPLOY_OWNER:-}"
 [[ "$OWNER" =~ ^[A-Za-z0-9_.@-]+$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_OWNER is not a session name"; exit 2; }
+AGENT_URL="${WATCHWIRE_DEPLOY_AGENT_URL:-}"
+[[ "$AGENT_URL" =~ ^(https?://[A-Za-z0-9.-]+(:[0-9]+)?)?$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_AGENT_URL is not http or https and a host, with no path"; exit 2; }
+RELAY_BEARER_ENTRY="${WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY:-}"
+[[ "$RELAY_BEARER_ENTRY" =~ ^[A-Za-z0-9_.-]*$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY is not a vault entry name"; exit 2; }
+[[ -n "$AGENT_URL" && -n "$RELAY_BEARER_ENTRY" || -z "$AGENT_URL$RELAY_BEARER_ENTRY" ]] || { echo "REFUSED: set WATCHWIRE_DEPLOY_AGENT_URL and WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY together, or neither"; exit 2; }
 UNIT=watchwire-mcp-http.service
 UNIT_FILE=watchwire-mcp.service
 STABLE_SECONDS=10
@@ -255,10 +262,10 @@ fi
 render_unit() {
     local tmpl="$1" inst="$2"
     remote 'mkdir -p .config/systemd/user "$5"
-sed -e "s|@APP_DIR@|%h/$1|g" -e "s|@PYTHON@|%h/$4|g" -e "s|@STATE_DIR@|%h/$5|g" -e "s|@PORT@|$6|g" -e "s|@PUBLIC_HOST@|$7|g" -e "s|@HOSTS@|$8|g" -e "s|@SENDER@|$9|g" -e "s|@OWNER@|${10}|g" -e "s|@MCP_SERVERS@|${11#servers:}|g" -e "s|@MCP_URLS@|${12#urls:}|g" -e "s|@PROBE_HOSTS@|${13#probes:}|g" -e "s|@AGENT_TAGS@|${14#tags:}|g" -e "s|@TIMER_FLOOR@|${15#floor:}|g" "$1/deploy/$2" > ".config/systemd/user/$3.new"
+sed -e "s|@APP_DIR@|%h/$1|g" -e "s|@PYTHON@|%h/$4|g" -e "s|@STATE_DIR@|%h/$5|g" -e "s|@PORT@|$6|g" -e "s|@PUBLIC_HOST@|$7|g" -e "s|@HOSTS@|$8|g" -e "s|@SENDER@|$9|g" -e "s|@OWNER@|${10}|g" -e "s|@MCP_SERVERS@|${11#servers:}|g" -e "s|@MCP_URLS@|${12#urls:}|g" -e "s|@PROBE_HOSTS@|${13#probes:}|g" -e "s|@AGENT_TAGS@|${14#tags:}|g" -e "s|@TIMER_FLOOR@|${15#floor:}|g" -e "s|@AGENT_URL@|${16#agent:}|g" -e "s|@RELAY_BEARER_ENTRY@|${17#entry:}|g" "$1/deploy/$2" > ".config/systemd/user/$3.new"
 chmod 0644 ".config/systemd/user/$3.new"
 mv ".config/systemd/user/$3.new" ".config/systemd/user/$3"
-sha256sum ".config/systemd/user/$3"' "$REMOTE_APP" "$tmpl" "$inst" "$REMOTE_PY" "$REMOTE_STATE" "$PORT" "$PUBLIC_HOST" "$HOSTS" "$SENDER" "$OWNER" "servers:$MCP_SERVERS" "urls:$MCP_URLS" "probes:$PROBE_HOSTS" "tags:$AGENT_TAGS" "floor:$TIMER_FLOOR"  # ssh drops an empty argument, so each optional value carries a prefix
+sha256sum ".config/systemd/user/$3"' "$REMOTE_APP" "$tmpl" "$inst" "$REMOTE_PY" "$REMOTE_STATE" "$PORT" "$PUBLIC_HOST" "$HOSTS" "$SENDER" "$OWNER" "servers:$MCP_SERVERS" "urls:$MCP_URLS" "probes:$PROBE_HOSTS" "tags:$AGENT_TAGS" "floor:$TIMER_FLOOR" "agent:$AGENT_URL" "entry:$RELAY_BEARER_ENTRY"  # ssh drops an empty argument, so each optional value carries a prefix
 }
 
 step "remote: install the unit file and the log rotation service and timer from ~/$REMOTE_APP into ~/.config/systemd/user/"

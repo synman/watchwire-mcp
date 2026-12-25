@@ -193,15 +193,48 @@ def test_the_deploy_renders_every_unit_token():
     program = line.split(' "$1/deploy/$2"')[0] + ' "$2"'
     unit = os.path.join(APP_DIR, "deploy", "watchwire-mcp.service")
     args = ["app", unit, "u", "py", "state", "8791", "w.example.test", "node-a,node-b", "relay@node-b", "ops",
-            "servers:", "urls:a=https://a.example.test/mcp", "probes:p.example.test,127.0.0.1", "tags:helper,robot", "floor:4h"]
+            "servers:", "urls:a=https://a.example.test/mcp", "probes:p.example.test,127.0.0.1", "tags:helper,robot", "floor:4h",
+            "agent:http://127.0.0.1:24999", "entry:relay-entry"]
     done = subprocess.run(["bash", "-uc", program, "bash", *args], capture_output=True, text=True, check=True)
     body = [row for row in done.stdout.splitlines() if not row.startswith("#")]
     for row in ("WATCHWIRE_HOSTS=node-a,node-b", "WATCHWIRE_SENDER=relay@node-b", "WATCHWIRE_OWNER=ops",
                 "WATCHWIRE_MCP_SERVERS=", "WATCHWIRE_MCP_URLS=a=https://a.example.test/mcp",
                 "WATCHWIRE_PROBE_HOSTS=p.example.test,127.0.0.1", "WATCHWIRE_AGENT_TAGS=helper,robot",
-                "WATCHWIRE_TIMER_FLOOR=4h"):
+                "WATCHWIRE_TIMER_FLOOR=4h", "WATCHWIRE_AGENT_URL=http://127.0.0.1:24999",
+                "WATCHWIRE_RELAY_BEARER_ENTRY=relay-entry"):
         assert "Environment=" + row in body, row
     assert not [row for row in body if re.search(r"@[A-Z_]+@", row)]
+
+
+def test_the_deploy_passes_each_optional_value_in_the_place_the_render_reads_it():
+    """The render takes optional values by number and strips a prefix, so a swapped pair would leave both prefixes in."""
+    with open(os.path.join(APP_DIR, "deploy", "deploy.sh"), encoding="utf-8") as fh:
+        rows = fh.read().splitlines()
+    read = re.findall(r"\$\{(\d+)#([a-z]+):\}", next(row for row in rows if row.startswith("sed -e") and "@OWNER@" in row))
+    passed = re.findall(r'"([a-z]+):\$', next(row for row in rows if '"servers:$MCP_SERVERS"' in row))
+    assert len(read) == 7 and [(int(place), name) for place, name in read] == list(enumerate(passed, 11))
+
+
+DEPLOY_SITE = {"HOST": "nowhere.invalid", "PUBLIC_HOST": "w.example.test", "HOSTS": "node-a",
+               "SENDER": "relay@node-b", "OWNER": "ops"}
+
+
+@pytest.mark.parametrize("agent, entry, refusal", [
+    ("http://127.0.0.1:24999", "", "together, or neither"), ("", "relay-entry", "together, or neither"),
+    ("http://127.0.0.1:24999/path", "e", "AGENT_URL is not http"), ("ftp://a.example.test", "e", "AGENT_URL is not http"),
+    ("https://a.example.test", "relay entry", "is not a vault entry name"),
+    ("https://a.example.test", "e|s", "is not a vault entry name"),
+    ("", "", None), ("https://a.example.test", "relay-entry", None)])
+def test_the_deploy_takes_an_agent_url_and_its_vault_entry_only_together(agent, entry, refusal):
+    """Read before any ssh: the run stops at the first bad setting. With none it goes on to look for the commit."""
+    import subprocess
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "WATCHWIRE_DEPLOY_AGENT_URL": agent,
+           "WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY": entry, **{"WATCHWIRE_DEPLOY_" + k: v for k, v in DEPLOY_SITE.items()}}
+    done = subprocess.run(["bash", os.path.join(APP_DIR, "deploy", "deploy.sh")], env=env, capture_output=True, text=True)
+    if refusal is None:
+        assert "REFUSED: --expect" in done.stdout or "not a git repository" in done.stderr, done.stdout + done.stderr
+    else:
+        assert done.returncode == 2 and refusal in done.stdout.splitlines()[0], done.stdout
 
 
 ROTATE_DEFAULTS = ("Environment=WATCHWIRE_LOG_MAX_BYTES=10485760", "Environment=WATCHWIRE_LOG_KEEP=5",

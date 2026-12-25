@@ -94,7 +94,7 @@ def test_a_tools_call_under_the_cap_is_still_a_403():
     assert status == 403 and passed == []
 
 
-def test_a_body_that_stalls_is_a_408_that_closes_the_connection(monkeypatch):
+def test_a_body_that_stalls_is_a_408(monkeypatch):
     monkeypatch.setattr(server, "TOKENLESS_BODY_SECONDS", 0.05)
 
     async def stall():
@@ -102,7 +102,7 @@ def test_a_body_that_stalls_is_a_408_that_closes_the_connection(monkeypatch):
 
     status, headers, _, passed = run([], receive=stall)
     assert status == 408 and passed == []
-    assert headers[b"connection"] == b"close"
+    assert b"connection" not in headers, "EarlyAnswer alone decides that"
 
 
 def test_a_client_that_goes_away_gets_no_answer():
@@ -355,7 +355,7 @@ def test_a_body_past_the_cap_on_another_path_is_413_from_the_layer():
     assert gate.tokenless_held == 0
 
 
-def test_a_slow_body_on_another_path_is_408_from_the_layer_with_the_connection_closed(monkeypatch):
+def test_a_slow_body_on_another_path_is_408_from_the_layer(monkeypatch):
     monkeypatch.setattr(server, "TOKENLESS_BODY_SECONDS", 0.05)
     gate = server.AdminTokenGate(GATE._token_hash)
 
@@ -363,7 +363,7 @@ def test_a_slow_body_on_another_path_is_408_from_the_layer_with_the_connection_c
         await asyncio.sleep(30)
 
     [(status, headers)] = cut_on_another_path(gate, never)
-    assert status == 408 and headers[b"connection"] == b"close"
+    assert status == 408 and b"connection" not in headers
 
 
 def test_a_good_request_on_another_path_keeps_the_apps_own_answer():

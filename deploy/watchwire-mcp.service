@@ -3,7 +3,8 @@
 # ~/.config/systemd/user/watchwire-mcp-http.service.
 #
 # - The service reads the admin token (vault entry mcp-admin-token) in its own process at start and
-#   refuses to start without it. No secret is set here.
+#   refuses to start without it. With an agent url it reads the relay bearer the same way, from the entry
+#   named here. No secret is set here.
 # - It listens on 127.0.0.1 only. The ingress route is added by the ingress owner.
 # - The service adds WATCHWIRE_PUBLIC_HOST to NO_PROXY itself, so the proxy variables the user manager carries do no harm.
 # - StandardOutput and StandardError append to a log file in the state directory: a deploy user may
@@ -27,6 +28,8 @@ Environment=WATCHWIRE_TIMER_FLOOR=@TIMER_FLOOR@
 Environment=WATCHWIRE_HOSTS=@HOSTS@
 Environment=WATCHWIRE_SENDER=@SENDER@
 Environment=WATCHWIRE_OWNER=@OWNER@
+Environment=WATCHWIRE_AGENT_URL=@AGENT_URL@
+Environment=WATCHWIRE_RELAY_BEARER_ENTRY=@RELAY_BEARER_ENTRY@
 ExecStart=@PYTHON@ -m watchwire_mcp.server
 Restart=on-failure
 RestartSec=5

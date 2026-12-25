@@ -8,7 +8,7 @@ import urllib.parse
 
 from watchwire_mcp import log_switch
 
-VERSION = "0.5.7"
+VERSION = "0.5.8"
 RELAY_SESSION = "watchwire-relay"
 _MCP_URLS_REFUSAL = ("WATCHWIRE_MCP_URLS must be name=url pairs, each name once, each url https or http to a "
                      "loopback host, with no credential, query or fragment")
@@ -195,6 +195,16 @@ def _is_loopback(host):
 def relay_bearer():
     value = (secret("RELAY_BEARER") or "").strip()
     return value or None
+
+
+def relay_bearer_entry():
+    """The vault entry that holds the relay bearer, or None. It is read only when no bearer is given."""
+    return (env("RELAY_BEARER_ENTRY") or "").strip() or None
+
+
+def keep_relay_bearer(value):
+    """Hold a bearer read from the vault where relay_bearer finds it. Call it after take_secrets."""
+    _secrets["RELAY_BEARER"] = value
 
 
 def timer_floor():

@@ -9,7 +9,7 @@ How to install, upgrade and remove the service and the pusher. To try it on one 
 | [`deploy/deploy.sh`](#deploy-the-service-with-systemd) | you have a Linux host with systemd that you reach over SSH. It ships a reviewed commit, backs up the store and checks the result |
 | [Container](#run-the-service-as-a-container) | you already run containers |
 
-`deploy/deploy.sh` sets up wakes through isaac's `node_whisper` and reads the admin token from isaac's vault, because its unit sets neither `WATCHWIRE_AGENT_URL` nor `WATCHWIRE_ADMIN_TOKEN`. Without isaac, use the container, or run `python -m watchwire_mcp.server` under your own unit with the settings from the [quick start](../README.md#quick-start).
+`deploy/deploy.sh` reads the admin token from isaac's vault. It sets up wakes through isaac's `node_whisper`, or through your own delivery agent when `WATCHWIRE_DEPLOY_AGENT_URL` names one. Without isaac, use the container, or run `python -m watchwire_mcp.server` under your own unit with the settings from the [quick start](../README.md#quick-start).
 
 In this guide "the service host" is the machine the service runs on. A pusher is installed on each node by whoever runs that node.
 
@@ -43,6 +43,8 @@ Settings come from the environment only. Nothing is written into the repo (proof
 | `WATCHWIRE_DEPLOY_MCP_SERVERS` | No | Comma list of MCP mount names an `mcp` watch may call. The unit gets it as `WATCHWIRE_MCP_SERVERS`. Empty allows none. |
 | `WATCHWIRE_DEPLOY_AGENT_TAGS` | No | Comma list of agent chat tags with no hyphen or with a capital letter. The unit gets it as `WATCHWIRE_AGENT_TAGS`. |
 | `WATCHWIRE_DEPLOY_TIMER_FLOOR` | No | The shortest repeat a timer may have, at most 366 days, such as `4h`. Leave it unset for none. The unit gets it as `WATCHWIRE_TIMER_FLOOR`. |
+| `WATCHWIRE_DEPLOY_AGENT_URL` | No | Base url of the agent that delivers each wake: `https`, or `http` to a loopback host, with no path. Leave it unset to use isaac's `node_whisper`. The unit gets it as `WATCHWIRE_AGENT_URL`. |
+| `WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY` | With the url | Name of the vault entry that holds the bearer for that agent, never the bearer. Set both or neither. The unit gets it as `WATCHWIRE_RELAY_BEARER_ENTRY`. |
 | `WATCHWIRE_DEPLOY_PROBE_HOSTS` | No | Comma list of hosts an `http_probe` watch may reach. The unit gets it as `WATCHWIRE_PROBE_HOSTS`. Empty allows none, and `watch_sources` then lists `http_probe` as unavailable. |
 | `WATCHWIRE_DEPLOY_MCP_URLS` | No | Comma list of `name=url`, for MCP servers at their own address. The unit gets it as `WATCHWIRE_MCP_URLS`. |
 | `WATCHWIRE_DEPLOY_HOSTS` | Yes | Comma list of the node names the service serves. |
@@ -65,7 +67,7 @@ WATCHWIRE_DEPLOY_HOST=<ssh-destination> WATCHWIRE_DEPLOY_PUBLIC_HOST=<service-ho
 
 - `git status --short deploy/` must print nothing. Deploy refuses when `deploy/` differs from the commit (proof: `deploy/deploy.sh` local step).
 - `<sha>` is a hex commit id of 7 to 40 digits. A ref such as `HEAD` is refused, and deploy refuses unless `HEAD` is that commit (proof: `deploy/deploy.sh` lines that check `EXPECT`).
-- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.5.7) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
+- **Success signal:** the last two lines read `watchwire-mcp-http.service runs commit <sha> (watchwire-mcp 0.5.8) on 127.0.0.1:8791.` and `Enabled at boot: <state>.` (the version is read from `pyproject.toml`, proof: `deploy/deploy.sh` step "done"). Each probe prints a line before it passes.
 
 What deploy does, in order (proof: `deploy/deploy.sh` header and steps):
 

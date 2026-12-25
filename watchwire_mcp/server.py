@@ -158,10 +158,8 @@ def instructions():
 INSTRUCTIONS = instructions()
 
 
-def admin_token(get_secret=None):
-    override = (config.secret("ADMIN_TOKEN") or "").strip()
-    if override:
-        return override
+def vault_value(entry, get_secret=None):
+    """One vault entry's value, or None when it is blank or cannot be read. The error's text is never logged."""
     try:
         if get_secret is None:
             services = os.path.join(config.isaac_root(), "security", "node-vault-mcp", "services")
@@ -169,10 +167,19 @@ def admin_token(get_secret=None):
                 sys.path.append(services)
             from vault_secrets.core import get_secret_value
             get_secret = get_secret_value
-        value = get_secret("mcp-admin-token")
-    except Exception:
-        raise RuntimeError("admin token unavailable") from None
-    if not isinstance(value, str) or not value:
+        value = get_secret(entry)
+    except Exception as exc:
+        log.warning("vault read failed %s", type(exc).__name__)
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def admin_token(get_secret=None):
+    override = (config.secret("ADMIN_TOKEN") or "").strip()
+    if override:
+        return override
+    value = vault_value("mcp-admin-token", get_secret)
+    if value is None:
         raise RuntimeError("admin token unavailable")
     return value
 
@@ -344,12 +351,60 @@ def _check_process_target(target, store):
 UVICORN_LOGGING = {"log_level": "info", "access_log": False}
 TOKENLESS_MAX_BODY = 1024 * 1024
 TOKENLESS_BODY_SECONDS = 30.0
+DROPPED_BODY_SECONDS = 2.0  # how long EarlyAnswer reads on, once the answer to a body is decided
 TOKENLESS_REPLY_SECONDS = 30.0  # for the reply to be fully sent, once the body is whole
 # All such bodies the layer holds at one moment, over every connection. One caller can open many.
 TOKENLESS_MAX_HELD = 8 * 1024 * 1024
 BODY_TOO_LARGE = 413
 TOO_MUCH_HELD = 503
 TOKENLESS_RETRY_SECONDS = 5  # the Retry-After a 503 carries
+
+
+class EarlyAnswer:
+    """The outermost layer. It handles an answer that starts before the request body has ended.
+
+    The layer below, the Host check, the router and the SDK all give such answers. Left open, that caller could go
+    on sending for as long as it liked. Closed at once, the bytes still to come reset the connection and the client
+    loses the answer. So the rest of the body is read and dropped first, up to TOKENLESS_MAX_BODY and
+    DROPPED_BODY_SECONDS, and the connection closes only if some is still unread. No answer has to remember this."""
+
+    def __init__(self, app):
+        self._app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        headers = dict(scope["headers"])
+        unread = b"transfer-encoding" in headers or headers.get(b"content-length", b"0") != b"0"
+
+        async def watched_receive():
+            nonlocal unread
+            message = await receive()
+            if message["type"] == "http.request" and not message.get("more_body", False):
+                unread = False
+            return message
+
+        async def drop_the_rest():
+            dropped = 0
+            while unread and dropped <= TOKENLESS_MAX_BODY:
+                message = await watched_receive()
+                if message["type"] == "http.disconnect":
+                    return
+                dropped += len(message.get("body", b""))
+
+        async def closing_send(message):
+            if message["type"] == "http.response.start" and unread:
+                try:
+                    await asyncio.wait_for(drop_the_rest(), DROPPED_BODY_SECONDS)
+                except asyncio.TimeoutError:
+                    log.debug("rest of a request body not sent in time, connection closed")
+                if unread:
+                    kept = [pair for pair in message.get("headers", ()) if pair[0].lower() != b"connection"]
+                    message = {**message, "headers": [*kept, (b"connection", b"close")]}
+            await send(message)
+
+        await self._app(scope, watched_receive, closing_send)
 
 
 class AdminTokenGate:
@@ -449,8 +504,7 @@ class AdminTokenGate:
         answers = {"size": Response("Request body too large", status_code=413),
                    "held": Response("Too many requests without a bearer", status_code=503,
                                     headers={"Retry-After": str(TOKENLESS_RETRY_SECONDS)}),
-                   "slow": Response("Request body not received in time", status_code=408,
-                                    headers={"Connection": "close"}),
+                   "slow": Response("Request body not received in time", status_code=408),
                    "late": Response("Reply not ready in time", status_code=504)}
 
         def cut(why):
@@ -523,8 +577,7 @@ class AdminTokenGate:
                 body = await asyncio.wait_for(self._capped_body(receive, held), TOKENLESS_BODY_SECONDS)
             except asyncio.TimeoutError:
                 log.warning("tokenless body refused status=408")
-                late = Response("Request body not received in time", status_code=408, headers={"Connection": "close"})
-                await late(scope, receive, send)
+                await Response("Request body not received in time", status_code=408)(scope, receive, send)
                 return
         if body is None:
             return
@@ -1139,7 +1192,7 @@ def build_http_app(mcp, gate, relay_hash=None):
     log_tool_calls(mcp)
     if config.agent_url():
         add_whisper_routes(mcp, relay_hash)
-    return gate.middleware(sdk.http_app(mcp, transport_security()), sdk.MCP_PATH)
+    return EarlyAnswer(gate.middleware(sdk.http_app(mcp, transport_security()), sdk.MCP_PATH))
 
 
 def main():
@@ -1185,6 +1238,9 @@ def main():
     relay_hash = None
     if agent:
         bearer = config.relay_bearer()
+        if bearer is None and config.relay_bearer_entry():
+            bearer = (vault_value(config.relay_bearer_entry()) or "").strip() or None
+            config.keep_relay_bearer(bearer)
         if bearer is None:
             log.error("relay bearer unavailable, refusing to start")
             raise SystemExit(1)

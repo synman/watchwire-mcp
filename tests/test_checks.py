@@ -503,7 +503,7 @@ def test_the_service_limit_for_a_regex_is_two_seconds():
     assert out.strip() == "2.0"
 
 
-EXPECTED_SWAPS = {"test_engine.py": 4, "test_mcpcall_bearer.py": 1, "test_sdk_port.py": 1, "test_server.py": 7,
+EXPECTED_SWAPS = {"test_engine.py": 4, "test_mcpcall_bearer.py": 1, "test_sdk_port.py": 1, "test_server.py": 9,
                   "test_skill.py": 1}
 
 
