@@ -222,9 +222,11 @@ DEPLOY_SITE = {"HOST": "nowhere.invalid", "PUBLIC_HOST": "w.example.test", "HOST
 @pytest.mark.parametrize("agent, entry, refusal", [
     ("http://127.0.0.1:24999", "", "together, or neither"), ("", "relay-entry", "together, or neither"),
     ("http://127.0.0.1:24999/path", "e", "AGENT_URL is not http"), ("ftp://a.example.test", "e", "AGENT_URL is not http"),
+    ("http://a.example.test", "e", "AGENT_URL is not http"), ("http://127.0.0.1.example.test", "e", "AGENT_URL is not http"),
     ("https://a.example.test", "relay entry", "is not a vault entry name"),
     ("https://a.example.test", "e|s", "is not a vault entry name"),
-    ("", "", None), ("https://a.example.test", "relay-entry", None)])
+    ("", "", None), ("https://a.example.test", "relay-entry", None), ("http://localhost:24999", "relay-entry", None),
+    ("http://127.0.0.1:24999", "relay-entry", None)])
 def test_the_deploy_takes_an_agent_url_and_its_vault_entry_only_together(agent, entry, refusal):
     """Read before any ssh: the run stops at the first bad setting. With none it goes on to look for the commit."""
     import subprocess

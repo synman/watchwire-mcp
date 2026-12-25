@@ -98,7 +98,7 @@ SENDER="${WATCHWIRE_DEPLOY_SENDER:-}"
 OWNER="${WATCHWIRE_DEPLOY_OWNER:-}"
 [[ "$OWNER" =~ ^[A-Za-z0-9_.@-]+$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_OWNER is not a session name"; exit 2; }
 AGENT_URL="${WATCHWIRE_DEPLOY_AGENT_URL:-}"
-[[ "$AGENT_URL" =~ ^(https?://[A-Za-z0-9.-]+(:[0-9]+)?)?$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_AGENT_URL is not http or https and a host, with no path"; exit 2; }
+[[ "$AGENT_URL" =~ ^(https://[A-Za-z0-9.-]+(:[0-9]+)?|http://(localhost|127(\.[0-9]{1,3}){3})(:[0-9]+)?)?$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_AGENT_URL is not https and a host, or http and a loopback host, with no path"; exit 2; }
 RELAY_BEARER_ENTRY="${WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY:-}"
 [[ "$RELAY_BEARER_ENTRY" =~ ^[A-Za-z0-9_.-]*$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY is not a vault entry name"; exit 2; }
 [[ -n "$AGENT_URL" && -n "$RELAY_BEARER_ENTRY" || -z "$AGENT_URL$RELAY_BEARER_ENTRY" ]] || { echo "REFUSED: set WATCHWIRE_DEPLOY_AGENT_URL and WATCHWIRE_DEPLOY_RELAY_BEARER_ENTRY together, or neither"; exit 2; }
