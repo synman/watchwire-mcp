@@ -1,6 +1,7 @@
 """The 403 layer and a caller with no valid bearer: how much of a body it reads, and for how long."""
 import asyncio
 import hashlib
+import json
 
 import pytest
 
@@ -19,9 +20,11 @@ def scope(length=None):
     return {"type": "http", "method": "POST", "path": "/mcp", "headers": headers}
 
 
-def run(chunks, length=None, receive=None):
+def run(chunks, length=None, receive=None, extra=(), sink=None):
     """Drive the layer with body chunks. Returns (status, headers, chunks read, body the app got)."""
-    read, sent, passed = [], [], []
+    read, sent, passed = [], [] if sink is None else sink, []
+    request = scope(length)
+    request["headers"] += extra
     queue = list(chunks)
 
     async def feed():
@@ -35,7 +38,7 @@ def run(chunks, length=None, receive=None):
     async def app(app_scope, app_receive, app_send):
         passed.append((await app_receive())["body"])
 
-    asyncio.run(GATE._refuse_or_pass(app, scope(length), receive or feed, send))
+    asyncio.run(GATE._refuse_or_pass(app, request, receive or feed, send))
     start = next((m for m in sent if m["type"] == "http.response.start"), None)
     status = start["status"] if start else None
     headers = dict(start["headers"]) if start else {}
@@ -57,6 +60,28 @@ def test_one_byte_over_the_cap_is_a_413_and_the_app_never_runs():
 def test_a_stated_length_over_the_cap_is_a_413_with_no_byte_read():
     status, _, read, passed = run([b"x"], length=CAP + 1)
     assert status == 413 and read == [] and passed == []
+
+
+@pytest.mark.parametrize("chunks, length", [([b"x"], CAP + 1), ([b"x" * CAP, b"y"], None)])
+def test_a_body_over_the_cap_with_a_bearer_that_did_not_verify_is_a_403(chunks, length):
+    """A client reads its token again on a 403 only, so a 413 would leave it with the old one."""
+    stale = (b"authorization", b"Bearer " + b"o" * 32)
+    status, headers, _, passed = run(chunks, length, extra=[stale])
+    assert status == 403 and passed == []
+    assert b"www-authenticate" not in headers
+
+
+@pytest.mark.parametrize("sent, echoed", [
+    ("7", 7), ('"a"', "a"), ('"\\ud800"', "\ud800"), ("NaN", None), ("Infinity", None), ("1.5", None), ("true", None),
+    ("null", None), ('{"a": 1}', None), ("[1]", None)])
+def test_the_403_echoes_only_a_string_or_integer_id(sent, echoed):
+    sink = []
+    call = ('{"jsonrpc": "2.0", "id": %s, "method": "tools/call", "params": {"name": "watch_list"}}' % sent).encode()
+    status, _, _, passed = run([call], sink=sink)
+    assert status == 403 and passed == []
+    answer = json.loads(b"".join(m.get("body", b"") for m in sink))
+    assert answer["id"] == echoed and type(answer["id"]) is type(echoed)
+    assert answer["jsonrpc"] == "2.0" and answer["error"]["code"] == -32001
 
 
 def test_a_stated_length_at_the_cap_is_read():

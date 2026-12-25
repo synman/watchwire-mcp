@@ -393,6 +393,16 @@ class AdminTokenGate:
                 return message
         return None
 
+    def _refusal(self, call_id):
+        """The 403. It echoes only an id JSON-RPC allows, a string or an integer: json.loads also reads NaN,
+        which has no JSON form, and that would turn the refusal into a 500. json.dumps escapes to ASCII, so an
+        id holding half a character pair can be sent back."""
+        from starlette.responses import Response
+
+        echoed = call_id if type(call_id) in (str, int) else None
+        body = {"jsonrpc": "2.0", "id": echoed, "error": {"code": -32001, "message": self.REFUSAL}}
+        return Response(json.dumps(body), status_code=403, media_type="application/json")
+
     async def _capped_body(self, receive, held):
         """The whole request body, None when the client went away, BODY_TOO_LARGE once more than
         TOKENLESS_MAX_BODY bytes have arrived, or TOO_MUCH_HELD once all tokenless bodies together pass
@@ -502,9 +512,10 @@ class AdminTokenGate:
         client would stay without its bearer. It is 403 with no WWW-Authenticate header, never 401:
         a 401 starts OAuth discovery and the helper never runs. The check in install() stays
         underneath, so a body that does not parse here is still refused at dispatch."""
-        from starlette.responses import JSONResponse, Response
+        from starlette.responses import Response
 
-        declared = dict(scope.get("headers") or []).get(b"content-length", b"")
+        sent = dict(scope.get("headers") or [])
+        declared = sent.get(b"content-length", b"")
         if declared.isdigit() and int(declared) > TOKENLESS_MAX_BODY:
             body = BODY_TOO_LARGE  # refused on its stated length, with no byte read
         else:
@@ -518,8 +529,11 @@ class AdminTokenGate:
         if body is None:
             return
         if body == BODY_TOO_LARGE:
-            log.warning("tokenless body refused status=413")
-            await Response("Request body too large", status_code=413)(scope, receive, send)
+            # A client reads its token again on a 403 only, so a bearer that did not verify gets that.
+            stale = sent.get(b"authorization")
+            log.warning("tokenless body refused status=%d", 403 if stale else 413)
+            large = Response("Request body too large", status_code=413)
+            await (self._refusal(None) if stale else large)(scope, receive, send)
             return
         if body == TOO_MUCH_HELD:
             log.warning("tokenless body refused status=503")
@@ -529,9 +543,7 @@ class AdminTokenGate:
         call = self._tool_call(body)
         if call is not None:
             log.warning("tools/call refused status=403")
-            refusal = {"jsonrpc": "2.0", "id": call.get("id"),
-                       "error": {"code": -32001, "message": self.REFUSAL}}
-            await JSONResponse(refusal, status_code=403)(scope, receive, send)
+            await self._refusal(call.get("id"))(scope, receive, send)
             return
         replayed = False
 
