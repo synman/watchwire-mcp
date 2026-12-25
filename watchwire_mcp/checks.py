@@ -42,7 +42,8 @@ REGEX_TIMEOUT = 2.0
 PROTECTED_DIRS = (".claude", ".ssh", ".certs", ".gnupg", ".aws", ".docker", ".kube", ".config", ".azure",
                   ".password-store", ".gem", ".cargo", ".gcloud", ".terraform.d", ".mozilla", ".pki",
                   "credentials")
-PROTECTED_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".vault")
+PLAIN_SECRET_DIRS = ("ssh", "gnupg", "password-store")
+PROTECTED_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".vault", ".keychain")
 PROTECTED_FILES = (".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".claude.json", ".vault-token",
                    ".htpasswd", ".my.cnf", ".boto", ".s3cfg", ".dockercfg", ".terraformrc", ".gitconfig",
                    ".zhistory", ".viminfo", ".lesshst", "credentials.json", ".credentials.json")
@@ -195,20 +196,30 @@ def timings_file(path):
 
 def _protected(path):
     """True for a path under ~/ that a watch must never read: a secret directory or a copy of one, the
-    macOS keychain directory, the account list of claude-swap, a glob that could reach a dot directory, or
-    a key, certificate, vault, env, history or credential file."""
+    macOS keychain directory, the account list of claude-swap or a copy of either, a glob that could reach a
+    dot directory, or a key, certificate, vault, keychain, env, history or credential file."""
     parts = [part for part in path[2:].split("/") if part not in ("", ".")]
     if not parts:
         return False
     folded = [_fold(part) for part in parts]
     if not kb_topic_file(path) and (any(part in PROTECTED_DIRS for part in folded)
-                                    or any(_copy_of(part, entry) for part in folded[:-1] for entry in PROTECTED_DIRS)):
+                                    or any(_folder_copy(part, entry) for part in folded[:-1] for entry in PROTECTED_DIRS)):
         return True
-    if any(pair in PROTECTED_PAIRS for pair in zip(folded, folded[1:])):
+    if any(_copy_of(first, folder.lstrip(".")) and _copy_of(second, held)
+           for first, second in zip(folded, folded[1:]) for folder, held in PROTECTED_PAIRS):
         return True
     if any(fold.startswith(".") and any(ch in part for ch in "*?[") for part, fold in zip(parts, folded)):
         return True
     return _protected_name(folded[-1])
+
+
+def _folder_copy(part, entry):
+    """True when the folder name part is entry kept as a copy, with or without entry's leading dot:
+    `.ssh.bak`, `ssh-old`, `docker-backup`. With no dot and no copy word it is an ordinary folder, such as
+    `config` or `docker`, unless PLAIN_SECRET_DIRS names it."""
+    bare = entry.lstrip(".")
+    return _copy_of(part, entry) or (_copy_of(part, bare)
+                                     and (bare in PLAIN_SECRET_DIRS or _words(part) != _words(bare)))
 
 
 def _copy_of(name, entry):
@@ -258,7 +269,7 @@ def _leading_run(piece):
 
 
 def _protected_name(name):
-    """True for a folded file name that is a key, certificate, vault, env, history or credential file, or a
+    """True for a folded file name that is a key, certificate, vault, keychain, env, history or credential file, or a
     copy kept under a longer name: `old_id_rsa`, `_netrc`, `netrc.bak`, `server.key_bak`, `.netrc~`,
     `prod.credentials.json`."""
     pieces = [piece.rstrip("~") for piece in name.split(".")]
@@ -348,7 +359,7 @@ def _resolves_protected(path, allow_kb_topic, allow_timings):
 
 
 def _scalar(value):
-    return isinstance(value, bool) or (_is_number(value) and not _too_big(value)) or (
+    return isinstance(value, bool) or _finite(value) or (
         isinstance(value, str) and len(value) <= WHERE_TEXT_MAX)
 
 
@@ -409,7 +420,7 @@ def validate_check(check):
     for field in fields:
         value = check[field]
         if field == "max_age":
-            if not _is_number(value) or _too_big(value) or not value > 0:
+            if not _finite(value) or not value > 0:
                 raise CheckRefused("value", "check %s max_age must be a positive number" % name)
         elif kind == "json_above" and field == "value":
             if not _finite(value):

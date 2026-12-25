@@ -160,7 +160,7 @@ def test_heartbeat_path_allows_dots_inside_a_segment():
 
 
 def test_max_age_must_be_positive_number():
-    for bad in (0, -1, "90", None, 0.0):
+    for bad in (0, -1, "90", None, 0.0, float("inf"), float("-inf"), float("nan")):
         with pytest.raises(ValueError, match="max_age must be a positive number"):
             c.validate_check(dict(BEAT, max_age=bad))
 
@@ -776,6 +776,13 @@ def test_a_number_too_big_for_a_float_is_refused_and_never_overflows(item):
         c.validate_checks([item])
 
 
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_a_where_number_that_is_not_finite_is_refused(value):
+    with pytest.raises(c.CheckRefused, match="where must be"):
+        c.validate_check({"name": "n", "kind": "json_above", "path": "~/a", "key": "k", "value": 1,
+                          "where": {"k": value}})
+
+
 def test_a_regex_the_compiler_overflows_on_is_refused():
     with pytest.raises(c.CheckRefused, match=exact("check err regex does not compile")):
         c.validate_check(dict(LOG, regex="a{1,99999999999}"))
@@ -812,10 +819,16 @@ FILE_COPIES = ["netrc.bak", "_netrc", "netrc", "git-credentials.old", "_npmrc", 
 SUFFIX_COPIES = ["server.key_bak", "prod.env copy", "cert.pem-old", "site.p12 2", "a.pfx+1", "b.vault-x"]
 FOLDER_COPIES = [".ssh.bak/key1", ".ssh-old/config", ".aws_backup/x", "credentials.old/y", ".kube.bak/config",
                   ".docker.old/config.json", ".kube-old2/config", "Copy of .kube/config", ".ssh~/a",
-                  "x.ssh1-old.ssh/key"]
+                  "x.ssh1-old.ssh/key", "ssh-old/x", "docker-backup/x.log", "old_config/x", "aws 2/x",
+                  "Copy of claude/x", "ssh/x", "_gnupg/x", "password-store/x"]
+PAIR_COPIES = [".claude-swap-backup.old/sequence.json", "claude-swap-backup/sequence.json",
+               ".claude-swap-backup/sequence.json.bak", "Library.bak/Keychains/x", "Library/Keychains-old/x",
+               "old library/keychains 2/x"]
+KEYCHAIN_FILES = ["x/login.keychain", "x/login.keychain-db", "x/login.keychain-db.bak", "x/Login.Keychain-DB"]
 
 
-@pytest.mark.parametrize("path", ["~/" + name for name in KEY_COPIES + FILE_COPIES + SUFFIX_COPIES + FOLDER_COPIES])
+@pytest.mark.parametrize("path", ["~/" + name for name in KEY_COPIES + FILE_COPIES + SUFFIX_COPIES + FOLDER_COPIES
+                                  + PAIR_COPIES + KEYCHAIN_FILES])
 def test_a_copy_of_a_protected_name_is_refused(path, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert c._protected(path) is True and c.real_path_protected(path) is True
@@ -834,8 +847,17 @@ def test_a_longer_word_that_starts_like_a_protected_name_stays_watchable(path, t
 
 @pytest.mark.parametrize("path", ["~/.claude-swap-backup/cache/usage.json", "~/.docker-desktop/log.txt",
                                   "~/boto.log", "~/netrc.log", "~/app.config/run.log", "~/dummy.cnf",
-                                  "~/tmpnetrc"])
+                                  "~/tmpnetrc", "~/backup/app/heartbeat", "~/Library/Logs/x.log", "~/keychain.md",
+                                  "~/Library/old/Keychains.txt", "~/sequence.json"])
 def test_a_name_with_no_copy_word_set_off_from_it_is_a_name_of_its_own(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert c._protected(path) is False and c.real_path_protected(path) is False
+    c.validate_check(_with_path("heartbeat_file", path))
+
+
+@pytest.mark.parametrize("path", ["~/config/x.log", "~/work/docker/x.log", "~/claude/x.log", "~/certs/x.log",
+                                  "~/_config/x.log", "~/credentials-report/x.log", "~/docker-compose/x.log"])
+def test_an_ordinary_folder_named_like_a_secret_one_with_no_dot_stays_watchable(path, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert c._protected(path) is False and c.real_path_protected(path) is False
     c.validate_check(_with_path("heartbeat_file", path))
