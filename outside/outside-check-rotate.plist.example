@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- launchd agent that rotates the outside check's log file every 3600 seconds. Copy to
+     ~/Library/LaunchAgents/com.example.outside-check-rotate.plist, replace every placeholder, then
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.outside-check-rotate.plist -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.outside-check-rotate</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>&lt;python-path&gt;</string>
+        <string>&lt;rotate-script-path&gt;</string>
+        <string>&lt;log-path&gt;</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>WATCHWIRE_LOG_MAX_BYTES</key>
+        <string>10485760</string>
+        <key>WATCHWIRE_LOG_KEEP</key>
+        <string>5</string>
+        <key>WATCHWIRE_LOG_MAX_DAYS</key>
+        <string>14</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>3600</integer>
+</dict>
+</plist>

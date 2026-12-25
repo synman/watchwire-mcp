@@ -3,6 +3,8 @@
 import os
 import plistlib
 import re
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 
@@ -323,6 +325,25 @@ def test_the_pusher_rotation_examples_hold_the_settings_and_the_hourly_schedule(
     assert "<integer>3600</integer>" in plist
     assert "<string>&lt;stdout-log-path&gt;</string>" in plist
     assert "<string>&lt;stderr-log-path&gt;</string>" in plist
+
+
+def test_the_outside_check_has_an_hourly_job_that_rotates_the_log_it_writes(tmp_path):
+    """Runs the example job's own arguments and settings on a log one byte over the size it names."""
+    check = plistlib.loads(read_deploy("outside/outside-check.plist.example").encode())
+    job = plistlib.loads(read_deploy("outside/outside-check-rotate.plist.example").encode())
+    assert check["StandardErrorPath"] == check["StandardOutPath"] == job["ProgramArguments"][-1] == "<log-path>"
+    assert job["StartInterval"] == 3600
+    assert job["Label"] != check["Label"]
+    assert {f"Environment={key}={value}" for key, value in job["EnvironmentVariables"].items()} == set(ROTATE_DEFAULTS)
+    log = tmp_path / "outside-check.log"
+    log.write_bytes(b"x" * (int(job["EnvironmentVariables"]["WATCHWIRE_LOG_MAX_BYTES"]) + 1))
+    real = {"<python-path>": sys.executable, "<log-path>": str(log),
+            "<rotate-script-path>": os.path.join(APP_DIR, "deploy", "rotate_log.py")}
+    done = subprocess.run([real[arg] for arg in job["ProgramArguments"]], env=job["EnvironmentVariables"],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert log.stat().st_size == 0
+    assert (tmp_path / "outside-check.log.1.gz").exists()
 
 
 @pytest.mark.parametrize("where", ["live log", "newest rotated file", "nowhere"])

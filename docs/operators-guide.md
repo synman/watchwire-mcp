@@ -511,6 +511,7 @@ The service runs on the host it would have to report on, so it cannot report tha
 - When every route passes again, it sends one "is BACK" whisper.
 - A whisper that could not be sent is not recorded, so the next run sends it again.
 - State is kept in `state_path`. `reply_to` must name an address other than `to`, because an S2 whisper may not name its own recipient.
+- Every run adds a line to its log, so the log needs a rotation job of its own. Copy `outside/outside-check-rotate.plist.example` to `~/Library/LaunchAgents/com.example.outside-check-rotate.plist` and replace `<python-path>`, `<rotate-script-path>` (the `deploy/rotate_log.py` of a checkout on that node) and `<log-path>` (the same file as in `outside/outside-check.plist.example`). Then run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.outside-check-rotate.plist`. It runs every 3600 seconds with the same 10 MiB, 5-file and 14-day settings as the pusher's. `launchctl print gui/$(id -u)/com.example.outside-check-rotate` then shows `last exit code = 0`.
 
 ## Host probes
 
