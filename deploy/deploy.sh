@@ -86,6 +86,7 @@ AGENT_TAGS="${WATCHWIRE_DEPLOY_AGENT_TAGS:-}"
 [[ "$AGENT_TAGS" =~ ^[A-Za-z0-9_.,-]*$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_AGENT_TAGS is not a comma list of tags"; exit 2; }
 TIMER_FLOOR="${WATCHWIRE_DEPLOY_TIMER_FLOOR:-}"
 [[ "$TIMER_FLOOR" =~ ^([1-9][0-9]{0,8}[smhd])?$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_TIMER_FLOOR is not a length of time such as 4h"; exit 2; }
+[[ -z "$TIMER_FLOOR" ]] || { case "$TIMER_FLOOR" in *s) unit=1 ;; *m) unit=60 ;; *h) unit=3600 ;; *) unit=86400 ;; esac; (( ${TIMER_FLOOR%?} * unit <= 366 * 86400 )); } || { echo "REFUSED: WATCHWIRE_DEPLOY_TIMER_FLOOR must be at most 366 days"; exit 2; }
 PROBE_HOSTS="${WATCHWIRE_DEPLOY_PROBE_HOSTS:-}"
 [[ "$PROBE_HOSTS" =~ ^[A-Za-z0-9.,-]*$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_PROBE_HOSTS is not a comma list of hosts"; exit 2; }
 HOSTS="${WATCHWIRE_DEPLOY_HOSTS:-}"

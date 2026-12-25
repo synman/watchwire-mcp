@@ -42,7 +42,7 @@ Settings come from the environment only. Nothing is written into the repo (proof
 | `WATCHWIRE_DEPLOY_PUBLIC_HOST` | Yes | The hostname the ingress serves the service at, no scheme or port. |
 | `WATCHWIRE_DEPLOY_MCP_SERVERS` | No | Comma list of MCP mount names an `mcp` watch may call. The unit gets it as `WATCHWIRE_MCP_SERVERS`. Empty allows none. |
 | `WATCHWIRE_DEPLOY_AGENT_TAGS` | No | Comma list of agent chat tags with no hyphen or with a capital letter. The unit gets it as `WATCHWIRE_AGENT_TAGS`. |
-| `WATCHWIRE_DEPLOY_TIMER_FLOOR` | No | The shortest repeat a timer may have, such as `4h`. Leave it unset for none. The unit gets it as `WATCHWIRE_TIMER_FLOOR`. |
+| `WATCHWIRE_DEPLOY_TIMER_FLOOR` | No | The shortest repeat a timer may have, at most 366 days, such as `4h`. Leave it unset for none. The unit gets it as `WATCHWIRE_TIMER_FLOOR`. |
 | `WATCHWIRE_DEPLOY_PROBE_HOSTS` | No | Comma list of hosts an `http_probe` watch may reach. The unit gets it as `WATCHWIRE_PROBE_HOSTS`. Empty allows none, and `watch_sources` then lists `http_probe` as unavailable. |
 | `WATCHWIRE_DEPLOY_MCP_URLS` | No | Comma list of `name=url`, for MCP servers at their own address. The unit gets it as `WATCHWIRE_MCP_URLS`. |
 | `WATCHWIRE_DEPLOY_HOSTS` | Yes | Comma list of the node names the service serves. |

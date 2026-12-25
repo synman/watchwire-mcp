@@ -244,12 +244,21 @@ def test_the_floor_is_on_the_timers_own_line_and_only_when_set(store, monkeypatc
 
 
 @pytest.mark.parametrize("value, taken", [("", True), ("4h", True), ("30m", True), ("4", False), ("4h x", False),
-                                          ("0h", False), ("4h|x", False)])
-def test_the_deploy_takes_only_a_length_of_time(value, taken):
+                                          ("0h", False), ("4h|x", False), ("60s", True),
+                                          ("366d", True), ("367d", False), ("999999999d", False), ("8784h", True),
+                                          ("8785h", False)])
+def test_the_deploy_takes_only_a_length_of_time_the_service_takes(monkeypatch, value, taken):
+    """A length the service refuses would show only after the unit is installed, so the script refuses it first."""
+    monkeypatch.setenv("WATCHWIRE_TIMER_FLOOR", value)
+    if taken:
+        config.timer_floor()
+    else:
+        with pytest.raises(ValueError):
+            config.timer_floor()
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy", "deploy.sh")
     with open(script, encoding="utf-8") as fh:
-        lines = [row for row in fh if row.startswith(("TIMER_FLOOR=", '[[ "$TIMER_FLOOR"'))]
-    assert len(lines) == 2
+        lines = [row for row in fh if row.startswith(("TIMER_FLOOR=", '[[ "$TIMER_FLOOR"', '[[ -z "$TIMER_FLOOR"'))]
+    assert len(lines) == 3
     done = subprocess.run(["bash", "-uc", "".join(lines) + "echo taken"], capture_output=True, text=True,
                           env={"PATH": os.environ["PATH"], "WATCHWIRE_DEPLOY_TIMER_FLOOR": value})
     assert (done.returncode, done.stdout.strip().endswith("taken")) == ((0, True) if taken else (2, False))
