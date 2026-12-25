@@ -136,16 +136,6 @@ def test_no_answer_to_a_good_bearer_over_the_sdks_own_4_mib_is_lost(port):
     assert got == [413 if sdk.SDK_MAJOR == 2 else 400] * 20
 
 
-def test_an_early_answer_stops_reading_past_the_cap(port, monkeypatch):
-    """The body never ends, so only the byte count can end the read. A chunk may pass the cap by up to 64 KiB."""
-    monkeypatch.setattr(server, "DROPPED_BODY_SECONDS", 60)
-    monkeypatch.setattr(server, "DROPPED_MAX_BODY", CAP)
-    sent = CAP + 128 * 1024
-    with socket.create_connection(("127.0.0.1", port), timeout=3) as conn:
-        conn.sendall(head(length=sent + 1) + b" " * sent)
-        assert conn.recv(4096).startswith(b"HTTP/1.1 413 ")
-
-
 def drive(headers, messages, answer_headers=()):
     """The layer alone, over an app that answers without reading: (how much it read, the headers sent)."""
     left, sent = list(messages), []
@@ -161,6 +151,12 @@ def drive(headers, messages, answer_headers=()):
 
     asyncio.run(server.EarlyAnswer(app)({"type": "http", "headers": headers}, receive, send))
     return len(messages) - len(left), sent[0]["headers"]
+
+
+def test_an_early_answer_stops_reading_past_the_cap():
+    """Eight chunks of 1 MiB are at the cap and the ninth passes it."""
+    chunk = {"type": "http.request", "body": b"x" * (1024 * 1024), "more_body": True}
+    assert drive([(b"transfer-encoding", b"chunked")], [chunk] * 12) == (9, [(b"connection", b"close")])
 
 
 @pytest.mark.parametrize("headers, messages, read, sent", [
