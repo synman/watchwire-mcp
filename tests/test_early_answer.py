@@ -136,11 +136,13 @@ def test_no_answer_to_a_good_bearer_over_the_sdks_own_4_mib_is_lost(port):
     assert got == [413 if sdk.SDK_MAJOR == 2 else 400] * 20
 
 
-def drive(headers, messages, answer_headers=()):
-    """The layer alone, over an app that answers without reading: (how much it read, the headers sent)."""
+def drive(headers, messages, answer_headers=(), app_reads=0):
+    """The layer alone, over an app that answers after app_reads reads: (how much was read, the headers sent)."""
     left, sent = list(messages), []
 
     async def app(scope, receive, send):
+        for _ in range(app_reads):
+            await receive()
         await send({"type": "http.response.start", "status": 404, "headers": list(answer_headers)})
 
     async def receive():
@@ -170,6 +172,11 @@ def test_an_early_answer_stops_reading_past_the_cap():
 ])
 def test_only_a_body_that_was_announced_is_read(headers, messages, read, sent):
     assert drive(headers, messages) == (read, sent)
+
+
+def test_a_body_the_app_read_to_its_end_is_not_read_again():
+    """Read again, the call would wait for the next message and then close a connection that is still good."""
+    assert drive([(b"content-length", b"2")], [CHUNK, LAST, GONE], app_reads=2) == (2, [])
 
 
 def test_the_close_replaces_the_answers_own_connection_header():
