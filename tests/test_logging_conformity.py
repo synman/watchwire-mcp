@@ -16,9 +16,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import http.client
 import json
+import logging
 import os
+import plistlib
+import shlex
 import socket
 import subprocess
 import sys
@@ -35,6 +39,7 @@ from watchwire_mcp import config, log_switch, server
 from watchwire_mcp.store import Store
 
 ROOT = Path(__file__).resolve().parent.parent
+_log = logging.getLogger("tests.conformity")  # the tests' own logger, outside the product's package
 PACKAGE = "watchwire_mcp"  # the package's own logger, never the root
 LEVEL_SETTING = "WATCHWIRE_LOG_LEVEL"
 SWITCH_SETTING = "WATCHWIRE_LOG_SWITCH"
@@ -493,6 +498,33 @@ def test_the_next_line_lands_in_the_new_file(tmp_path, small_bounds):
 # <<< bounded: shipped config
 
 
+# >>> bounded: job stream
+# Each job file named here sends a job's stdout or stderr into a file, and the program it starts does
+# not bound that file. The rotation the repo ships beside it does, as a second job, while the first
+# holds the file open. So each check writes through the supervisor's open stream, then runs that
+# rotation as its own job file starts it. A rotation that names another file than the stream's leaves
+# the stream's file whole, and the check reads red.
+STREAM_JOBS = {
+    "deploy/watchwire-mcp.service": "deploy/watchwire-logrotate.service",
+    "pusher/watchwire-push.plist.example": "pusher/watchwire-push-rotate.plist.example",
+    "pusher/watchwire-push.service.example": "pusher/watchwire-push-rotate.service.example",
+}
+
+
+@pytest.mark.parametrize("job", sorted(STREAM_JOBS))
+def test_the_job_stream_file_stays_bounded(job, tmp_path, small_bounds):
+    began = time.monotonic()
+    start, paths = _job_start(job, tmp_path)
+    for path in paths:
+        # parts=2: each start is a new process, and two parts reach the cap in the fewest starts.
+        log_bounds.stream_stays_bounded(start, path, CAP, kept=KEPT, parts=2)
+    _log.debug("job stream check: %s, %d stream file(s), %d starts of its rotation in %.2f s",
+               job, len(paths), start.runs, time.monotonic() - began)
+
+
+# <<< bounded: job stream
+
+
 # >>> bounded: supervisor
 # The compose example's json-file block holds the server's stderr: size and kept count, no age by driver.
 UNIT_FILE = "deploy/compose.example.yaml"
@@ -628,3 +660,51 @@ def _rotated_writer(path: Path):
         os.write(fd, (text + "\n").encode("utf-8"))
 
     return write
+
+
+# >>> bounded: job stream
+@functools.cache
+def _redirects():
+    return tuple(log_reader.job_redirects(ROOT))
+
+
+def _job_command(name):
+    """(the words of the command, the names it sets in the environment) of one shipped job file."""
+    text = (ROOT / name).read_text(encoding="utf-8")
+    if name.endswith(".plist.example"):
+        job = plistlib.loads(text.encode("utf-8"))
+        return list(job["ProgramArguments"]), sorted(job.get("EnvironmentVariables", {}))
+    rows = text.splitlines()
+    (command,) = [row.split("=", 1)[1] for row in rows if row.startswith("ExecStart=")]
+    names = sorted(row.split("=", 2)[1] for row in rows if row.startswith("Environment="))
+    return shlex.split(command), names
+
+
+def _job_start(job, folder):
+    """(start, the stream files of one job): `start(stream)` is one run of the rotation shipped for that job."""
+    targets = sorted({found.target for found in _redirects() if found.where.split(":")[0] == job})
+    assert targets, f"{job} sends no stream to a file"
+    paths = {}
+    for number, target in enumerate(targets):  # a folder each: the check counts every file beside the log
+        (folder / f"stream{number}").mkdir()
+        paths[target] = folder / f"stream{number}" / "job.log"
+    # The install guide names deploy/rotate_log.py as <rotate-script-path>; deploy.sh renders the @TOKENS@.
+    words = {"<python-path>": sys.executable, "@PYTHON@": sys.executable, "<rotate-script-path>": str(ROTATE_SCRIPT),
+             "@APP_DIR@/deploy/rotate_log.py": str(ROTATE_SCRIPT), **{target: str(path) for target, path in paths.items()}}
+    command, names = _job_command(STREAM_JOBS[job])
+    unknown = [word for word in command if word not in words]
+    assert not unknown, f"{STREAM_JOBS[job]} names {unknown}, which no stream of {job} goes to"
+    assert names == sorted(BOUND_SETTINGS), f"{STREAM_JOBS[job]} sets {names}"
+    argv = [words[word] for word in command]
+    environ = log_checks.Env((name, os.environ[name]) for name in names)  # the test's small limits, nothing else
+
+    def start(stream):
+        start.runs += 1
+        done = subprocess.run(argv, env=environ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        assert done.returncode == 0, f"the rotation ended {done.returncode}: {done.stdout[-300:]}"
+
+    start.runs = 0
+    return start, list(paths.values())
+
+
+# <<< bounded: job stream
