@@ -185,18 +185,26 @@ def test_dockerfile_installs_gh():
     assert re.search(r"apt-get install[^\n]*\bgh\b", text)
 
 
-def test_the_deploy_renders_every_unit_token():
-    """Run deploy.sh's own sed line on the unit; ssh drops empty arguments, so optional values stay prefixed."""
+def render_unit(args, cwd=None):
+    """Run deploy.sh's own sed line on one unit and return its rows, comments left out: a comment names the tokens.
+
+    An old bash reads a missing argument as empty and a new one stops, so the count is checked here first."""
     import subprocess
     with open(os.path.join(APP_DIR, "deploy", "deploy.sh"), encoding="utf-8") as fh:
         line = next(text for text in fh if text.startswith("sed -e") and "@OWNER@" in text)
     program = line.split(' "$1/deploy/$2"')[0] + ' "$2"'
+    assert len(args) == max(int(n) for n in re.findall(r"\$\{?([0-9]+)", program))
+    done = subprocess.run(["bash", "-uc", program, "bash", *args], capture_output=True, text=True, check=True, cwd=cwd)
+    return [row for row in done.stdout.splitlines() if not row.startswith("#")]
+
+
+def test_the_deploy_renders_every_unit_token():
+    """ssh drops empty arguments, so optional values stay prefixed."""
     unit = os.path.join(APP_DIR, "deploy", "watchwire-mcp.service")
     args = ["app", unit, "u", "py", "state", "8791", "w.example.test", "node-a,node-b", "relay@node-b", "ops",
             "servers:", "urls:a=https://a.example.test/mcp", "probes:p.example.test,127.0.0.1", "tags:helper,robot", "floor:4h",
             "agent:http://127.0.0.1:24999", "entry:relay-entry"]
-    done = subprocess.run(["bash", "-uc", program, "bash", *args], capture_output=True, text=True, check=True)
-    body = [row for row in done.stdout.splitlines() if not row.startswith("#")]
+    body = render_unit(args)
     for row in ("WATCHWIRE_HOSTS=node-a,node-b", "WATCHWIRE_SENDER=relay@node-b", "WATCHWIRE_OWNER=ops",
                 "WATCHWIRE_MCP_SERVERS=", "WATCHWIRE_MCP_URLS=a=https://a.example.test/mcp",
                 "WATCHWIRE_PROBE_HOSTS=p.example.test,127.0.0.1", "WATCHWIRE_AGENT_TAGS=helper,robot",
@@ -279,15 +287,9 @@ def test_deploy_renders_enables_and_probes_the_rotate_timer():
 @pytest.mark.parametrize("name", ["deploy/watchwire-logrotate.service", "deploy/watchwire-logrotate.timer"])
 def test_every_token_in_the_rotate_templates_is_one_deploy_replaces(name):
     """The sed program deploy.sh runs for every unit, applied to the rotate templates."""
-    import subprocess
-    with open(os.path.join(APP_DIR, "deploy", "deploy.sh"), encoding="utf-8") as fh:
-        line = next(text for text in fh if text.startswith("sed -e") and "@OWNER@" in text)
-    program = line.split(' "$1/deploy/$2"')[0] + ' "$2"'
     args = ["app", os.path.basename(name), "u", "py", "state", "8791", "w.example.test", "node-a",
-            "relay@node-a", "ops", "servers:", "urls:", "probes:", "tags:"]
-    done = subprocess.run(["bash", "-uc", program, "bash", *args], capture_output=True, text=True, check=True,
-                          cwd=os.path.join(APP_DIR, "deploy"))
-    body = [row for row in done.stdout.splitlines() if not row.startswith("#")]  # comments name the tokens
+            "relay@node-a", "ops", "servers:", "urls:", "probes:", "tags:", "floor:", "agent:", "entry:"]
+    body = render_unit(args, cwd=os.path.join(APP_DIR, "deploy"))
     assert not [row for row in body if re.search(r"@[A-Z_]+@", row)]
 
 
