@@ -352,6 +352,7 @@ UVICORN_LOGGING = {"log_level": "info", "access_log": False}
 TOKENLESS_MAX_BODY = 1024 * 1024
 TOKENLESS_BODY_SECONDS = 30.0
 DROPPED_BODY_SECONDS = 2.0  # how long EarlyAnswer reads on, once the answer to a body is decided
+DROPPED_MAX_BODY = 8 * 1024 * 1024  # how much of it, none of it kept. Over the 4 MiB the SDK takes with a bearer
 TOKENLESS_REPLY_SECONDS = 30.0  # for the reply to be fully sent, once the body is whole
 # All such bodies the layer holds at one moment, over every connection. One caller can open many.
 TOKENLESS_MAX_HELD = 8 * 1024 * 1024
@@ -365,7 +366,7 @@ class EarlyAnswer:
 
     The layer below, the Host check, the router and the SDK all give such answers. Left open, that caller could go
     on sending for as long as it liked. Closed at once, the bytes still to come reset the connection and the client
-    loses the answer. So the rest of the body is read and dropped first, up to TOKENLESS_MAX_BODY and
+    loses the answer. So the rest of the body is read and dropped first, up to DROPPED_MAX_BODY and
     DROPPED_BODY_SECONDS, and the connection closes only if some is still unread. No answer has to remember this."""
 
     def __init__(self, app):
@@ -387,7 +388,7 @@ class EarlyAnswer:
 
         async def drop_the_rest():
             dropped = 0
-            while unread and dropped <= TOKENLESS_MAX_BODY:
+            while unread and dropped <= DROPPED_MAX_BODY:
                 message = await watched_receive()
                 if message["type"] == "http.disconnect":
                     return

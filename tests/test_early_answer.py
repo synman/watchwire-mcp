@@ -106,7 +106,7 @@ def test_an_early_answer_waits_for_the_body_and_leaves_a_read_connection_open(po
 
 @pytest.mark.parametrize("path, size, calls, status", [
     ("/no-such-path", 60, 100, 404), ("/no-such-path", 64 * 1024, 40, 404), ("/no-such-path", CAP, 20, 404),
-    ("/mcp", CAP + 64 * 1024, 20, 413)])
+    ("/mcp", CAP + 64 * 1024, 20, 413), ("/mcp", 4 * 1024 * 1024 + 1, 20, 413)])
 def test_no_early_answer_is_lost_to_a_reset(port, path, size, calls, status):
     """One new connection per call. With a close at once, up to 42 in 100 were lost at 1 MiB."""
     got = []
@@ -120,9 +120,26 @@ def test_no_early_answer_is_lost_to_a_reset(port, path, size, calls, status):
     assert got == [status] * calls
 
 
+def test_no_answer_to_a_good_bearer_over_the_sdks_own_4_mib_is_lost(port):
+    """The gate lets this body through. The SDK refuses it unread, so the outermost layer drops all of it."""
+    got = []
+    for _ in range(20):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request("POST", "/mcp", body=b" " * (4 * 1024 * 1024 + 1), headers={
+                "Host": "127.0.0.1:8791", "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream", **BEARER})
+            got.append(conn.getresponse().status)
+        finally:
+            conn.close()
+    # mcp 1.27.0 has no size limit of its own: it reads this body and finds no JSON.
+    assert got == [413 if sdk.SDK_MAJOR == 2 else 400] * 20
+
+
 def test_an_early_answer_stops_reading_past_the_cap(port, monkeypatch):
     """The body never ends, so only the byte count can end the read. A chunk may pass the cap by up to 64 KiB."""
     monkeypatch.setattr(server, "DROPPED_BODY_SECONDS", 60)
+    monkeypatch.setattr(server, "DROPPED_MAX_BODY", CAP)
     sent = CAP + 128 * 1024
     with socket.create_connection(("127.0.0.1", port), timeout=3) as conn:
         conn.sendall(head(length=sent + 1) + b" " * sent)
@@ -165,5 +182,5 @@ def test_the_close_replaces_the_answers_own_connection_header():
         1, [kept, (b"connection", b"close")])
 
 
-def test_the_layer_reads_on_for_the_documented_2_seconds():
-    assert server.DROPPED_BODY_SECONDS == 2.0
+def test_the_layer_reads_on_for_the_documented_2_seconds_and_8_mib():
+    assert (server.DROPPED_BODY_SECONDS, server.DROPPED_MAX_BODY) == (2.0, 8 * 1024 * 1024)
