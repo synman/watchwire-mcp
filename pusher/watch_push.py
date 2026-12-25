@@ -51,6 +51,7 @@ UNREAD_CHECKS = 5  # cycles in a row a check may stay unread before it is report
 PROBE_UNREAD = 2  # a probe's exit code for "I could not read the state"
 PROBE_HELD = 3  # a probe's exit code for "not judged: keep my last verdict for as long as this lasts"
 HELD = "held"  # what probe() returns for PROBE_HELD; never passed to debounce
+LOG_OVER = 20971520  # bytes, 20 MiB: twice the size at which an hourly deploy/rotate_log.py run rotates a log
 RAISED = "raised"  # what guarded_check() returns for a check that raised; never passed to debounce
 
 
@@ -517,6 +518,16 @@ def next_delay(config, state):
     return config["interval"] if state.get("pushed") else min(RETRY_SECONDS, config["interval"])
 
 
+def warn_unrotated_log(state, fd=2):
+    """One WARNING when the file this process logs to has grown past LOG_OVER, so a node with no working rotation
+    job says so. Said once each time the file grows past it. A log that is not a file is not this node's to rotate."""
+    info = os.fstat(fd)
+    over = stat.S_ISREG(info.st_mode) and info.st_size >= LOG_OVER
+    if over and not state.get("log_over"):
+        log.warning("log not rotated: this log is %d bytes, check the watchwire-push-rotate job", info.st_size)
+    state["log_over"] = over
+
+
 def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=None):
     """One cycle over state["checks"] and state["fails"]; then take the list from the push answer."""
     checks = state["checks"]
@@ -629,6 +640,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, stop)
     while True:
         run_cycle(config, state)
+        warn_unrotated_log(state)
         if args.once:
             return 0
         time.sleep(next_delay(config, state))

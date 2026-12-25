@@ -131,6 +131,8 @@ Refusals you may meet:
 
 7. Rotate the pusher's two logs. Copy `pusher/watchwire-push-rotate.plist.example` to `~/Library/LaunchAgents/com.example.watchwire-push-rotate.plist`, replace `<python-path>`, `<rotate-script-path>` (the `deploy/rotate_log.py` in the app directory), `<stdout-log-path>` and `<stderr-log-path>` (the same two files as step 5), set the label, then run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.watchwire-push-rotate.plist`. It runs every 3600 seconds with the same 10 MiB, 5-file and 14-day settings.
 
+   **Success signal:** `launchctl print gui/$(id -u)/com.example.watchwire-push-rotate` shows `last exit code = 0`, and a `.rotate.lock` file stands beside each log. A pusher whose stderr log is a file of 20 MiB or more logs `log not rotated: this log is <n> bytes, check the watchwire-push-rotate job` once (proof: `watch_push.py` `warn_unrotated_log`).
+
 ## Install the pusher on a Linux node
 
 Run the pusher as a systemd user unit, from its own directory `~/watchwire-push-app-<sha12>`: a `git archive` of `pusher` and `watchwire_mcp` at the commit, with a `.deployed-sha` marker. Build it from a clone:
@@ -151,9 +153,9 @@ Upgrading the pusher this way never stops the service.
 4. Run `systemctl --user daemon-reload`, then `systemctl --user enable --now watchwire-push.service`. Run `loginctl enable-linger` once, so systemd starts your user units at boot and not only when you log in.
 5. Rotate the pusher's log. Copy `pusher/watchwire-push-rotate.service.example` to `~/.config/systemd/user/watchwire-push-rotate.service` and `pusher/watchwire-push-rotate.timer.example` to `~/.config/systemd/user/watchwire-push-rotate.timer`. In the service, replace `<python-path>`, `<rotate-script-path>` (the `deploy/rotate_log.py` in the app directory) and `<log-path>` (the same file as step 3). Then run `systemctl --user daemon-reload` and `systemctl --user enable --now watchwire-push-rotate.timer`. It rotates hourly with the same 10 MiB, 5-file and 14-day settings.
 
-**Success signal:** the log gains a `cycle node=<node> ... pushed=True` line about every `interval` seconds. The service's `reports` row for the node then carries the check names.
+**Success signal:** the log gains a `cycle node=<node> ... pushed=True` line about every `interval` seconds. The service's `reports` row for the node then carries the check names. `systemctl --user list-timers watchwire-push-rotate.timer` shows the next rotation run, and after `systemctl --user start watchwire-push-rotate.service` the file `<log-path>.rotate.lock` stands beside the log. A pusher whose log is a file of 20 MiB or more logs `log not rotated: this log is <n> bytes, check the watchwire-push-rotate job` once (proof: `watch_push.py` `warn_unrotated_log`).
 
-To upgrade the pusher: archive the new commit into a new `~/watchwire-push-app-<sha12>`, point the unit's `ExecStart` at it, then run `systemctl --user daemon-reload` and `systemctl --user restart watchwire-push.service`. With `check_cache` set, the first cycle after the restart runs the saved list.
+To upgrade the pusher: archive the new commit into a new `~/watchwire-push-app-<sha12>`, point the unit's `ExecStart` and the rotation service's script path at it, then run `systemctl --user daemon-reload` and `systemctl --user restart watchwire-push.service`. With `check_cache` set, the first cycle after the restart runs the saved list.
 
 ## Run the service as a container
 

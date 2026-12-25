@@ -1517,3 +1517,48 @@ def test_a_cache_path_with_no_folder_leaves_the_current_folder_alone(tmp_path, m
     monkeypatch.chdir(folder)
     watch_push.save_checks(path, [])
     assert mode_of(folder) == 0o755 and mode_of(folder / "checks.json") == 0o600
+
+
+def log_of(tmp_path, size):
+    path = tmp_path / "push.log"
+    with open(path, "a") as fh:
+        fh.truncate(size)
+    return os.open(path, os.O_RDWR)
+
+
+def test_a_log_nobody_rotates_is_one_warning_each_time_it_grows_past_the_limit(tmp_path, caplog):
+    fd, state, limit = log_of(tmp_path, 0), {}, watch_push.LOG_OVER
+    said = f"log not rotated: this log is {limit} bytes, check the watchwire-push-rotate job"
+    try:
+        for size, lines in ((limit - 1, 0), (limit, 1), (limit, 1), (0, 1), (limit, 2)):
+            os.ftruncate(fd, size)
+            watch_push.warn_unrotated_log(state, fd)
+            assert [(r.levelname, r.getMessage()) for r in caplog.records] == [("WARNING", said)] * lines
+    finally:
+        os.close(fd)
+
+
+def test_a_log_that_is_not_a_file_is_never_called_unrotated(monkeypatch, caplog):
+    monkeypatch.setattr(watch_push, "LOG_OVER", 0)
+    read, write = os.pipe()
+    try:
+        watch_push.warn_unrotated_log({}, write)
+    finally:
+        os.close(read)
+        os.close(write)
+    assert caplog.records == []
+
+
+def test_the_pusher_reads_the_size_of_its_own_log(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"node": "node-a", "url": "http://127.0.0.1:9/mcp", "interval": 60, "bad_checks": 2}))
+    fd = log_of(tmp_path, watch_push.LOG_OVER)
+    try:
+        os.lseek(fd, 0, os.SEEK_END)
+        subprocess.run([sys.executable, os.path.join(APP, "pusher", "watch_push.py"), "--config",
+                        str(tmp_path / "config.json"), "--once"], stderr=fd, timeout=60,
+                       env={**os.environ, "WATCHWIRE_ADMIN_TOKEN": "x" * 40}, check=False)
+        os.lseek(fd, watch_push.LOG_OVER, os.SEEK_SET)
+        assert b"log not rotated: this log is " in os.read(fd, 65536)
+    finally:
+        os.close(fd)
