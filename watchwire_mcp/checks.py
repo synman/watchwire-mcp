@@ -47,6 +47,12 @@ PROTECTED_FILES = (".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass",
                    ".htpasswd", ".my.cnf", ".boto", ".s3cfg", ".dockercfg", ".terraformrc", ".gitconfig",
                    ".zhistory", ".viminfo", ".lesshst", "credentials.json", ".credentials.json")
 PROTECTED_PREFIXES = ("id_", ".env", ".claude-config")
+KEY_NAMES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss")
+PROTECTED_PAIRS = (("library", "keychains"), (".claude-swap-backup", "sequence.json"))
+COPY_WORDS = ("bak", "backup", "backups", "old", "orig", "original", "save", "saved", "copy", "tmp", "temp",
+              "prev", "previous", "swp", "swo", "new")
+REFUSAL_CODES = ("shape", "name", "kind", "missing_key", "unknown_key", "characters", "value", "path",
+                 "regex", "where", "select")
 log = logging.getLogger(__name__)
 _CHILD = (
     "import json, re, sys\n"
@@ -62,8 +68,43 @@ _BACKREFS = tuple(getattr(sre_parse, name) for name in ("GROUPREF", "GROUPREF_EX
                   if hasattr(sre_parse, name))
 
 
+class CheckRefused(ValueError):
+    """A check that is not valid. code is one of REFUSAL_CODES and holds nothing the check held, so it is
+    safe to log; the message may quote the check."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def _is_number(value):
     return not isinstance(value, bool) and isinstance(value, (int, float))
+
+
+def _too_big(value):
+    """True for a whole number no float can hold."""
+    return isinstance(value, int) and abs(value) > sys.float_info.max
+
+
+def _finite(value):
+    return _is_number(value) and not _too_big(value) and math.isfinite(value)
+
+
+def _bad_text(value):
+    """True when a string anywhere in value, a dict key included, holds NUL or a lone surrogate: no path
+    or argument may hold either."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(ch == "\x00" or unicodedata.category(ch) == "Cs" for ch in item):
+                return True
+        elif isinstance(item, dict):
+            pending.extend(item)
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return False
 
 
 def _subpatterns(value):
@@ -153,28 +194,79 @@ def timings_file(path):
 
 
 def _protected(path):
-    """True for a path under ~/ that a watch must never read: a secret directory, the macOS keychain
-    directory, a glob that could reach a dot directory, or a key, certificate, vault, env, history or
-    credential file."""
+    """True for a path under ~/ that a watch must never read: a secret directory or a copy of one, the
+    macOS keychain directory, the account list of claude-swap, a glob that could reach a dot directory, or
+    a key, certificate, vault, env, history or credential file."""
     parts = [part for part in path[2:].split("/") if part not in ("", ".")]
     if not parts:
         return False
     folded = [_fold(part) for part in parts]
-    if not kb_topic_file(path) and any(part in PROTECTED_DIRS for part in folded):
+    if not kb_topic_file(path) and (any(part in PROTECTED_DIRS for part in folded)
+                                    or any(_copy_of(part, entry) for part in folded[:-1] for entry in PROTECTED_DIRS)):
         return True
-    if any(a == "library" and b == "keychains" for a, b in zip(folded, folded[1:])):
+    if any(pair in PROTECTED_PAIRS for pair in zip(folded, folded[1:])):
         return True
     if any(fold.startswith(".") and any(ch in part for ch in "*?[") for part, fold in zip(parts, folded)):
         return True
     return _protected_name(folded[-1])
 
 
+def _copy_of(name, entry):
+    """True when name is entry kept as a copy: entry alone, or entry with a copy word or a number set off
+    before or after it. `.ssh.bak`, `.kube-old2`, `netrc 2`, `copy of .ssh` and `old_netrc` are copies.
+    `.claude-swap-backup`, `.docker-desktop` and `boto.log` are names of their own."""
+    start = name.find(entry)
+    while start != -1:
+        if _copy_lead(name[:start], entry) and _copy_tail(name[start + len(entry):]):
+            return True
+        start = name.find(entry, start + 1)
+    return False
+
+
+def _words(text):
+    """The runs of letters and digits in text."""
+    return "".join(ch if ch.isalnum() else " " for ch in text).split()
+
+
+def _copy_word(word):
+    """True for a number, or a copy word with or without a number after it: `2`, `bak`, `old2`."""
+    return word.isdigit() or word.rstrip("0123456789") in COPY_WORDS
+
+
+def _copy_tail(tail):
+    """True when what follows the entry is nothing, only separators, or a separator and then a copy word."""
+    words = _words(tail)
+    return not tail or (not tail[0].isalnum() and (not words or _copy_word(words[0])))
+
+
+def _copy_lead(lead, entry):
+    """True when what comes before the entry is nothing, only separators, or a copy word set off from it.
+    `copy of` counts as the copy word."""
+    words = _words(lead)
+    if words[-2:] == ["copy", "of"]:
+        words = words[:-1]
+    set_off = not lead or not lead[-1].isalnum() or not entry[0].isalnum()
+    return set_off and (not words or _copy_word(words[-1]))
+
+
+def _leading_run(piece):
+    """The letters and digits piece starts with."""
+    end = 0
+    while end < len(piece) and piece[end].isalnum():
+        end += 1
+    return piece[:end]
+
+
 def _protected_name(name):
     """True for a folded file name that is a key, certificate, vault, env, history or credential file, or a
-    copy kept under a longer name: `id_rsa.bak`, `.credentials.json.tmp`, `server.key.old`, `.netrc~`."""
+    copy kept under a longer name: `old_id_rsa`, `_netrc`, `netrc.bak`, `server.key_bak`, `.netrc~`,
+    `prod.credentials.json`."""
     pieces = [piece.rstrip("~") for piece in name.split(".")]
+    bare = name.lstrip("._")
     return (name.startswith(PROTECTED_PREFIXES + PROTECTED_FILES)
-            or any("." + piece in PROTECTED_SUFFIXES + (".env",) for piece in pieces[1:])
+            or bare.startswith("id_") or any(key in name for key in KEY_NAMES + ("credentials.json",))
+            or any(_copy_of(bare, entry.lstrip("._")) for entry in PROTECTED_FILES)
+            or any("." + _leading_run(piece) in PROTECTED_SUFFIXES + (".env",) for piece in pieces[1:])
             or any(piece.endswith("_history") for piece in pieces))
 
 
@@ -190,7 +282,7 @@ def _below_home(real, home):
         try:
             if os.path.samefile(parent, home):
                 return parts[::-1]
-        except OSError as exc:
+        except (FileNotFoundError, NotADirectoryError) as exc:
             log.debug("%s skipped %s", "_below_home", type(exc).__name__)
         here = parent
 
@@ -228,7 +320,15 @@ def real_path_protected(path, allow_kb_topic=False, allow_timings=False):
     part is judged under every name the disk stores it by as well as how it was typed. A path that resolves outside home
     is judged by the operating system's own permissions, not here. A topic file reads as protected unless
     the caller is a changed glob (allow_kb_topic), and a test timings file unless the caller is a json_above
-    check (allow_timings)."""
+    check (allow_timings). A path that cannot be resolved is protected."""
+    try:
+        return _resolves_protected(path, allow_kb_topic, allow_timings)
+    except (OSError, ValueError) as exc:
+        log.debug("%s unresolved %s", "real_path_protected", type(exc).__name__)
+        return True
+
+
+def _resolves_protected(path, allow_kb_topic, allow_timings):
     home = os.path.realpath(os.path.expanduser("~"))
     typed = _below_home(os.path.realpath(os.path.expanduser(path)), home)
     if typed is None:
@@ -248,7 +348,7 @@ def real_path_protected(path, allow_kb_topic=False, allow_timings=False):
 
 
 def _scalar(value):
-    return isinstance(value, bool) or _is_number(value) or (
+    return isinstance(value, bool) or (_is_number(value) and not _too_big(value)) or (
         isinstance(value, str) and len(value) <= WHERE_TEXT_MAX)
 
 
@@ -258,90 +358,97 @@ def _validate_where(check, name):
     where = check["where"]
     if (not isinstance(where, dict) or not 1 <= len(where) <= MAX_WHERE
             or not all(isinstance(k, str) and k and _scalar(v) for k, v in where.items())):
-        raise ValueError("check %s where must be an object of 1 to %d keys, each a string, number or bool"
-                         % (name, MAX_WHERE))
+        raise CheckRefused("where", "check %s where must be an object of 1 to %d keys, each a string, number or bool"
+                           % (name, MAX_WHERE))
 
 
 def _validate_json_value(check, name):
-    steps = parse_select(check["select"], label="check %s select" % name)
+    try:
+        steps = parse_select(check["select"], label="check %s select" % name)
+    except ValueError as exc:
+        raise CheckRefused("select", str(exc)) from exc
     if "*" in steps:
-        raise ValueError("check %s select may not use [*]" % name)
+        raise CheckRefused("select", "check %s select may not use [*]" % name)
     op = check["op"]
     if op not in JSON_OPS:
-        raise ValueError("check %s op must be above, below, equals, differs, present or absent" % name)
+        raise CheckRefused("value", "check %s op must be above, below, equals, differs, present or absent" % name)
     if op in ("present", "absent"):
         if "value" in check:
-            raise ValueError("check %s takes no value with op %s" % (name, op))
+            raise CheckRefused("value", "check %s takes no value with op %s" % (name, op))
         return
     value = check.get("value")
     if op in ("above", "below"):
-        if not _is_number(value) or not math.isfinite(value):
-            raise ValueError("check %s value must be a number" % name)
-    elif not (isinstance(value, bool) or (_is_number(value) and math.isfinite(value))
+        if not _finite(value):
+            raise CheckRefused("value", "check %s value must be a number" % name)
+    elif not (isinstance(value, bool) or _finite(value)
               or (isinstance(value, str) and 1 <= len(value) <= 200)):
-        raise ValueError("check %s value must be a string, number or bool" % name)
+        raise CheckRefused("value", "check %s value must be a string, number or bool" % name)
 
 
 def validate_check(check):
     if not isinstance(check, dict):
-        raise ValueError("check must be a JSON object")
+        raise CheckRefused("shape", "check must be a JSON object")
     if "name" not in check or "kind" not in check:
-        raise ValueError("check missing key: name or kind")
+        raise CheckRefused("missing_key", "check missing key: name or kind")
     name = check["name"]
     if not isinstance(name, str) or not re.fullmatch(NAME_RE, name):
-        raise ValueError("check name is invalid: must match [A-Za-z0-9._:-]{1,64}")
+        raise CheckRefused("name", "check name is invalid: must match [A-Za-z0-9._:-]{1,64}")
     kind = check["kind"]
     if not isinstance(kind, str) or kind not in KINDS:
-        raise ValueError("unknown check kind: %s" % (kind,))
+        raise CheckRefused("kind", "unknown check kind: %s" % (kind,))
     fields = KINDS[kind]
     missing = [field for field in fields if field not in check]
     if missing:
-        raise ValueError("check %s missing key: %s" % (name, missing[0]))
+        raise CheckRefused("missing_key", "check %s missing key: %s" % (name, missing[0]))
     unknown = sorted(set(check) - set(fields) - set(OPTIONAL.get(kind, ())) - {"name", "kind"})
     if unknown:
-        raise ValueError("check %s has unknown key: %s" % (name, unknown[0]))
+        raise CheckRefused("unknown_key", "check %s has unknown key: %s" % (name, unknown[0]))
+    for field in fields + OPTIONAL.get(kind, ()):
+        if field in check and _bad_text(check[field]):
+            raise CheckRefused("characters", "check %s %s holds a character that is not allowed" % (name, field))
     for field in fields:
         value = check[field]
         if field == "max_age":
-            if not _is_number(value) or not value > 0:
-                raise ValueError("check %s max_age must be a positive number" % name)
+            if not _is_number(value) or _too_big(value) or not value > 0:
+                raise CheckRefused("value", "check %s max_age must be a positive number" % name)
         elif kind == "json_above" and field == "value":
-            if not _is_number(value) or not math.isfinite(value):
-                raise ValueError("check %s value must be a number" % name)
+            if not _finite(value):
+                raise CheckRefused("value", "check %s value must be a number" % name)
         elif field == "key" and isinstance(value, str) and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
-            raise ValueError("check %s key must be 1 to 64 letters, digits, _ . -" % name)
+            raise CheckRefused("value", "check %s key must be 1 to 64 letters, digits, _ . -" % name)
         elif not isinstance(value, str) or not value:
-            raise ValueError("check %s %s must be a non-empty string" % (name, field))
+            raise CheckRefused("value", "check %s %s must be a non-empty string" % (name, field))
     if kind in ("heartbeat_file", "log_match", "changed", "json_above", "json_value"):
         path = check["path"]
         if not path.startswith("~/") or ".." in path.split("/"):
-            raise ValueError("check %s path must start with ~/ and have no .. segment" % name)
+            raise CheckRefused("path", "check %s path must start with ~/ and have no .. segment" % name)
         if _protected(path) and not (kind == "json_above" and timings_file(path)):
-            raise ValueError("check %s path reads a protected location" % name)
+            raise CheckRefused("path", "check %s path reads a protected location" % name)
         if kind != "changed" and kb_topic_file(path):
-            raise ValueError("check %s path reads a protected location" % name)
+            raise CheckRefused("path", "check %s path reads a protected location" % name)
         if kind == "json_value" and any(ch in path for ch in "*?["):
-            raise ValueError("check %s path may not hold a wildcard" % name)
+            raise CheckRefused("path", "check %s path may not hold a wildcard" % name)
     if kind == "json_value":
         _validate_json_value(check, name)
     if kind in ("changed", "json_above"):
         path = check["path"]
         if "**" in path:
-            raise ValueError("check %s path may not use **" % name)
+            raise CheckRefused("path", "check %s path may not use **" % name)
         wild = [part for part in path.split("/") if any(ch in part for ch in "*?[")]
         if len(wild) > MAX_WILDCARD_PARTS:
-            raise ValueError("check %s path has more than %d wildcard parts" % (name, MAX_WILDCARD_PARTS))
+            raise CheckRefused("path", "check %s path has more than %d wildcard parts" % (name, MAX_WILDCARD_PARTS))
     if kind == "json_above":
         _validate_where(check, name)
     if kind == "probe" and not re.fullmatch(NAME_RE, check["probe"]):
-        raise ValueError("check %s probe must match [A-Za-z0-9._:-]{1,64}" % name)
+        raise CheckRefused("value", "check %s probe must match [A-Za-z0-9._:-]{1,64}" % name)
     if kind == "log_match":
         try:
             re.compile(check["regex"])
-        except re.error:
-            raise ValueError("check %s regex does not compile" % name)
-        if regex_too_complex(check["regex"]):
-            raise ValueError("check %s regex is too complex" % name)
+            too_complex = regex_too_complex(check["regex"])
+        except (re.error, OverflowError, RecursionError):
+            raise CheckRefused("regex", "check %s regex does not compile" % name)
+        if too_complex:
+            raise CheckRefused("regex", "check %s regex is too complex" % name)
 
 
 def validate_checks(checks):

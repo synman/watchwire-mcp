@@ -103,7 +103,7 @@ Give return-on-time 5 minutes or more. The engine rests between switches, and a 
 
 ## When a wake arrives
 
-A probe check wakes with "Process <check> down on <node>", and later "Process <check> up again on <node>". Run the argv by hand before anything else. Exit 2 means the read failed: fix the read, not the accounts.
+A probe check wakes with "Process CHECK down on NODE", and later "Process CHECK up again on NODE". A word in capitals, such as CHECK or NODE, stands for a value. Run the argv by hand before anything else. Exit 2 means the read failed: fix the read, not the accounts.
 
 - on-account down: the node is on another account. That is normal while the main one is full.
 - return-on-time down: the main account has room and the node is not on it. Read the reason line, then the engine's log. Tell the operator what you read. Do not switch.
@@ -111,7 +111,7 @@ A probe check wakes with "Process <check> down on <node>", and later "Process <c
 - `healthy` down: the reason line names the account number. A login that is ending needs the operator to sign in again.
 - will-last down: the account in use will not reach its reset. Tell the operator before the work stops.
 - The engine's `process` check down: the engine is not running. This is the one case where a hand switch may be asked for.
-- "Node <node> report stale": the pusher or the node is down, so every account check is blind.
+- "Node NODE report stale": the pusher or the node is down, so every account check is blind.
 
 ## Traps
 

@@ -23,6 +23,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 
@@ -31,7 +32,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from watchwire_mcp.checks import (  # noqa: E402
-    MAX_CHECKS, NAME_RE, bounded_search, real_path_protected, validate_check, validate_checks)
+    MAX_CHECKS, NAME_RE, CheckRefused, bounded_search, real_path_protected, validate_check, validate_checks)
 from watchwire_mcp.config import VERSION, take_secrets  # noqa: E402
 from watchwire_mcp.log_switch import Switch  # noqa: E402
 from watchwire_mcp.mcpcall import Client  # noqa: E402
@@ -50,6 +51,7 @@ UNREAD_CHECKS = 5  # cycles in a row a check may stay unread before it is report
 PROBE_UNREAD = 2  # a probe's exit code for "I could not read the state"
 PROBE_HELD = 3  # a probe's exit code for "not judged: keep my last verdict for as long as this lasts"
 HELD = "held"  # what probe() returns for PROBE_HELD; never passed to debounce
+RAISED = "raised"  # what guarded_check() returns for a check that raised; never passed to debounce
 
 
 class ConfigError(Exception):
@@ -334,6 +336,15 @@ def run_check(check, run=None, now=None, self_pid=None, baselines=None, probes=N
     return heartbeat_file(check["path"], check["max_age"], now=now)
 
 
+def guarded_check(check, **kwargs):
+    """run_check, or RAISED when it raised: one check never ends a cycle. Only the class is logged."""
+    try:
+        return run_check(check, **kwargs)
+    except Exception as exc:
+        log.warning("check raised %s; reported false", type(exc).__name__)
+        return RAISED
+
+
 def hold_unread(fails, unread, name, bad_checks, unread_checks, settled, counted=True):
     """The report value of a check whose state could not be read this cycle: its last verdict, held.
 
@@ -357,11 +368,11 @@ def hold_unread(fails, unread, name, bad_checks, unread_checks, settled, counted
 
 
 def run_checks(checks, **kwargs):
-    """Name -> result for every check, CHECK_WORKERS at a time. A result is True, False, None for unread
-    or HELD for a probe that asked for its last verdict to stand."""
+    """Name -> result for every check, CHECK_WORKERS at a time. A result is True, False, None for unread,
+    HELD for a probe that asked for its last verdict to stand, or RAISED."""
     with concurrent.futures.ThreadPoolExecutor(CHECK_WORKERS) as pool:
         return dict(zip([check["name"] for check in checks],
-                        pool.map(lambda check: run_check(check, **kwargs), checks)))
+                        pool.map(lambda check: guarded_check(check, **kwargs), checks)))
 
 
 def debounce(fails, name, ok, bad_checks, settled=None):
@@ -418,9 +429,9 @@ def accept_checks(items):
     for item in items:
         try:
             validate_check(item)
-        except (ValueError, TypeError) as exc:
+        except Exception as exc:
             name = item.get("name") if isinstance(item, dict) else None
-            log.warning("check refused, reported false: %s", str(exc).replace("check {} ".format(name), "check "))
+            log.warning("check refused, reported false: %s", exc.code if isinstance(exc, CheckRefused) else "error")
             if isinstance(name, str) and re.fullmatch(NAME_RE, name):
                 accepted.setdefault(name, {"name": name})
             else:
@@ -467,25 +478,38 @@ def load_cached_checks(path):
 
 def private_folder(path):
     """Make the folder of path, for this user alone. A folder that is already there is closed to others
-    too, unless it is the home folder or another user's: those are not the pusher's to change."""
+    too, unless it is the home folder or another user's: those are not the pusher's to change. Its special
+    bits are kept. A path with no folder part names the current folder, which is left as it is."""
+    if os.path.dirname(path) in ("", "."):
+        return
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, mode=0o700, exist_ok=True)
     home = os.path.expanduser("~")
-    if os.stat(folder).st_uid == os.getuid() and not (os.path.exists(home) and os.path.samefile(folder, home)):
-        os.chmod(folder, 0o700)
+    st = os.stat(folder)
+    if st.st_uid == os.getuid() and not (os.path.exists(home) and os.path.samefile(folder, home)):
+        os.chmod(folder, stat.S_IMODE(st.st_mode) & ~0o077)
 
 
 def save_checks(path, checks):
-    """Write the list atomically; a failed write is logged and never stops the pusher."""
+    """Write the list atomically; a failed write is logged and never stops the pusher. It is written to a
+    new mode 600 file of a random name and renamed over the cache, so no link is followed."""
     full = os.path.expanduser(path)
+    tmp = None
     try:
         private_folder(full)
-        tmp = full + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full) or ".", prefix=".checks-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(checks, fh)
         os.replace(tmp, full)
-    except OSError as exc:
+        tmp = None
+    except (OSError, ValueError) as exc:
         log.warning("check cache write failed: %s", type(exc).__name__)
+    finally:
+        if tmp is not None:
+            try:
+                os.remove(tmp)
+            except OSError as exc:
+                log.warning("check cache temporary not removed: %s", type(exc).__name__)
 
 
 def next_delay(config, state):
@@ -509,6 +533,12 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
             report[name] = False
             continue
         ok = results[name]
+        if ok is RAISED:
+            # Down at once, and down like any other check from here: only a read that passes brings it back.
+            fails[name] = config["bad_checks"]
+            unread.pop(name, None)
+            report[name] = False
+            continue
         # Debounce holds a failing check at its healthy value. A log_match, json_above or json_value is
         # healthy at False, so holding it at True would report a match that is not there; it is reported as read.
         if check["kind"] in ("log_match", "json_above", "json_value"):
@@ -556,7 +586,8 @@ def stop(signum, frame):
 
 def dry_run(checks, run=None, now=None, self_pid=None, probes=None):
     for check in checks:
-        ok = run_check(check, run=run, now=now, self_pid=self_pid, probes=probes)
+        ok = guarded_check(check, run=run, now=now, self_pid=self_pid, probes=probes)
+        ok = False if ok is RAISED else ok
         print("%s %s" % (check["name"], "unread" if ok is None else "held" if ok is HELD else
                          "true" if ok else "false"))
 

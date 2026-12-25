@@ -1292,9 +1292,9 @@ def test_a_refused_check_is_logged_without_its_name(caplog):
         watch_push.accept_checks([{"name": "made-up-project", "kind": "log_match", "path": "~/.ssh/id_x", "regex": "a"},
                                   {"name": "other-thing", "kind": "process"}, "not-a-check"])
     assert [record.getMessage() for record in caplog.records] == [
-        "check refused, reported false: check path reads a protected location",
-        "check refused, reported false: check missing key: match",
-        "check refused, reported false: check must be a JSON object"]
+        "check refused, reported false: path",
+        "check refused, reported false: missing_key",
+        "check refused, reported false: shape"]
 
 
 def open_folder(tmp_path, monkeypatch, home="home"):
@@ -1349,3 +1349,171 @@ def test_the_check_cache_folder_is_made_private(tmp_path):
     cache = tmp_path / "state" / "checks.json"
     watch_push.save_checks(str(cache), [])
     assert stat.S_IMODE(cache.parent.stat().st_mode) == 0o700
+
+
+BAD_CHECKS = [{"name": "nul", "kind": "tmux_session", "session": "a\x00"},
+              {"name": "lone", "kind": "process", "match": "\udc80"},
+              {"name": "huge", "kind": "json_above", "path": "~/a", "key": "k", "value": 10 ** 400}]
+
+
+@pytest.mark.parametrize("item", BAD_CHECKS)
+def test_a_check_with_a_bad_character_or_number_is_refused_the_normal_way(tmp_path, item):
+    assert watch_push.accept_checks([item]) == ([{"name": item["name"]}], 0)
+    path = tmp_path / "checks.json"
+    path.write_text(json.dumps([item]))
+    assert watch_push.load_cached_checks(str(path)) == [{"name": item["name"]}]
+    with pytest.raises(watch_push.ConfigError):
+        watch_push.load_checks_file(str(path))
+
+
+@pytest.mark.parametrize("error", [RuntimeError("x"), OverflowError("x"), OSError(22, "x"), RecursionError("x")])
+def test_a_check_the_validator_raises_on_is_refused_and_the_rest_are_judged(monkeypatch, caplog, error):
+    real = watch_push.validate_check
+
+    def validate(item):
+        if item["name"] == "a-bad":
+            raise error
+        real(item)
+
+    monkeypatch.setattr(watch_push, "validate_check", validate)
+    with caplog.at_level("WARNING", logger="watch_push"):
+        got = watch_push.accept_checks([tmux("a-bad"), tmux("good")])
+    assert got == ([{"name": "a-bad"}, tmux("good")], 0)
+    assert [r.getMessage() for r in caplog.records] == ["check refused, reported false: error"]
+
+
+def raising_run(error):
+    def run(argv, **kwargs):
+        if "boom" in argv:
+            raise error
+        return done(0)
+    return run
+
+
+@pytest.mark.parametrize("error", [ValueError("embedded null byte"), OSError(22, "x"), OverflowError("x"),
+                                   RuntimeError("SECRET")])
+def test_a_check_that_raises_reads_false_and_the_others_still_run_and_push(monkeypatch, caplog, error):
+    real = watch_push.run_check
+
+    def run_one(check, **kwargs):
+        if check["name"] == "bad":
+            raise error
+        return real(check, **kwargs)
+
+    monkeypatch.setattr(watch_push, "run_check", run_one)
+    checks_now = [tmux("bad"), tmux("good")]
+    state = {"checks": checks_now, "fails": {}}
+    FakeClient.answer = answer(*checks_now)
+    with caplog.at_level("WARNING", logger="watch_push"):
+        report = watch_push.run_cycle(config(bad_checks=3), state, run=raising_run(error),
+                                      client_factory=FakeClient)
+    assert report == {"bad": False, "good": True}
+    assert FakeClient.instances[0].calls[0][1]["report"] == report
+    assert [r.getMessage() for r in caplog.records] == [
+        "check raised %s; reported false" % type(error).__name__]
+
+
+def test_a_check_that_raised_stays_down_until_a_read_passes(monkeypatch):
+    outcomes = [ValueError("x"), None, True]
+
+    def run_one(check, **kwargs):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(watch_push, "run_check", run_one)
+    state = {"checks": [tmux("a")], "fails": {}, "settled": {"a"}}
+    FakeClient.answer = answer(tmux("a"))
+    got = [watch_push.run_cycle(config(), state, client_factory=FakeClient) for _ in range(3)]
+    assert got == [{"a": False}, {"a": False}, {"a": True}]
+
+
+def test_the_dry_run_prints_false_for_a_check_that_raises(monkeypatch, capsys):
+    real = watch_push.run_check
+
+    def run_one(check, **kwargs):
+        if check["name"] == "bad":
+            raise ValueError("x")
+        return real(check, **kwargs)
+
+    monkeypatch.setattr(watch_push, "run_check", run_one)
+    watch_push.dry_run([tmux("bad"), tmux("good")], run=lambda argv, **kw: done(0))
+    assert capsys.readouterr().out == "bad false\ngood true\n"
+
+
+@pytest.mark.parametrize("stopper", [KeyboardInterrupt, SystemExit])
+def test_a_stop_raised_inside_a_check_is_not_caught(monkeypatch, stopper):
+    def run_one(check, **kwargs):
+        raise stopper()
+
+    def validate(item):
+        raise stopper()
+
+    monkeypatch.setattr(watch_push, "run_check", run_one)
+    with pytest.raises(stopper):
+        watch_push.run_checks([tmux("a")])
+    monkeypatch.setattr(watch_push, "validate_check", validate)
+    with pytest.raises(stopper):
+        watch_push.accept_checks([tmux("a")])
+
+
+@pytest.mark.parametrize("item,code,absent", [
+    ({"name": "a", "kind": "x\n2026-01-01 WARNING forged"}, "kind", "forged"),
+    ({"name": "a", "kind": "process", "match": "m", "secret-name": 1}, "unknown_key", "secret-name"),
+    ({"name": "a", "kind": "bad-kind"}, "kind", "bad-kind"),
+])
+def test_the_refusal_line_holds_nothing_the_service_sent(caplog, item, code, absent):
+    with caplog.at_level("WARNING", logger="watch_push"):
+        watch_push.accept_checks([item])
+    message, = [r.getMessage() for r in caplog.records]
+    assert message == "check refused, reported false: %s" % code
+    assert "\n" not in message and absent not in message
+
+
+@pytest.mark.parametrize("linked", ["tmp", "cache"])
+def test_the_check_cache_is_written_without_following_a_link(tmp_path, linked):
+    victim, cache = tmp_path / "victim.txt", tmp_path / "state" / "checks.json"
+    victim.write_text("keep")
+    cache.parent.mkdir()
+    os.symlink(victim, str(cache) + ".tmp" if linked == "tmp" else str(cache))
+    watch_push.save_checks(str(cache), [tmux("a")])
+    assert victim.read_text() == "keep"
+    assert json.loads(cache.read_text()) == [tmux("a")] and not cache.is_symlink()
+
+
+def test_the_check_cache_is_a_mode_600_file_with_no_temporary_left(tmp_path):
+    cache = tmp_path / "state" / "checks.json"
+    watch_push.save_checks(str(cache), [tmux("a")])
+    assert mode_of(cache) == 0o600 and os.listdir(cache.parent) == ["checks.json"]
+
+
+@pytest.mark.parametrize("failing", ["mkstemp", "replace"])
+def test_a_failed_cache_write_is_one_warning_and_leaves_no_temporary(tmp_path, monkeypatch, caplog, failing):
+    def fail(*args, **kwargs):
+        raise PermissionError("no")
+
+    target = watch_push.tempfile if failing == "mkstemp" else watch_push.os
+    monkeypatch.setattr(target, failing, fail)
+    with caplog.at_level("WARNING", logger="watch_push"):
+        watch_push.save_checks(str(tmp_path / "state" / "checks.json"), [])
+    assert [r.getMessage() for r in caplog.records] == ["check cache write failed: PermissionError"]
+    assert os.listdir(tmp_path / "state") == []
+
+
+@pytest.mark.parametrize("before,after", [(0o2775, 0o2700), (0o1777, 0o1700), (0o755, 0o700)])
+def test_closing_a_cache_folder_keeps_its_special_bits(tmp_path, monkeypatch, before, after):
+    folder = open_folder(tmp_path, monkeypatch)
+    os.chown(folder, -1, os.getgid())
+    folder.chmod(before)
+    assert mode_of(folder) == before
+    watch_push.save_checks(str(folder / "checks.json"), [])
+    assert mode_of(folder) == after
+
+
+@pytest.mark.parametrize("path", ["checks.json", "./checks.json"])
+def test_a_cache_path_with_no_folder_leaves_the_current_folder_alone(tmp_path, monkeypatch, path):
+    folder = open_folder(tmp_path, monkeypatch)
+    monkeypatch.chdir(folder)
+    watch_push.save_checks(path, [])
+    assert mode_of(folder) == 0o755 and mode_of(folder / "checks.json") == 0o600

@@ -42,6 +42,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -214,7 +215,8 @@ def _reading(run, cswap, clock, path, cache_age):
     source = _source(cswap)
     try:
         _private_folder(path)
-        lock = os.open(f"{path}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+        lock = os.open(f"{path}.lock", flags, 0o600)
     except OSError as exc:
         raise ReadFailed("read failed: cannot open the cache lock") from exc
     try:
@@ -254,12 +256,16 @@ def _take(lock, deadline):
 
 def _private_folder(path):
     """Make the folder of path, for this user alone. A folder that is already there is closed to others
-    too, unless it is the home folder or another user's: those are not the probe's to change."""
+    too, unless it is the home folder or another user's: those are not the probe's to change. Its special
+    bits are kept. A path with no folder part names the current folder, which is left as it is."""
+    if os.path.dirname(path) in ("", "."):
+        return
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, mode=0o700, exist_ok=True)
     home = os.path.expanduser("~")
-    if os.stat(folder).st_uid == os.getuid() and not (os.path.exists(home) and os.path.samefile(folder, home)):
-        os.chmod(folder, 0o700)
+    st = os.stat(folder)
+    if st.st_uid == os.getuid() and not (os.path.exists(home) and os.path.samefile(folder, home)):
+        os.chmod(folder, stat.S_IMODE(st.st_mode) & ~0o077)
 
 
 def _find(accounts, number):

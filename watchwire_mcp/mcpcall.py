@@ -5,7 +5,8 @@ import json, os, ssl, sys, threading, urllib.request
 from watchwire_mcp.config import env, isaac_root, mcp_bearers, mcp_url, secret
 from watchwire_mcp.wake import _NoRedirect
 
-log = logging.getLogger(__name__)
+# Named in words: run as a program this module is "__main__", which is outside the package's logger.
+log = logging.getLogger("watchwire_mcp.mcpcall")
 
 CA = os.path.join(os.path.expanduser("~"), ".certs", "macos_bundle.pem")
 CTX = ssl.create_default_context(cafile=CA) if os.path.exists(CA) else ssl.create_default_context()

@@ -726,3 +726,141 @@ def test_a_link_that_leaves_home_is_left_to_the_operating_system(tmp_path, monke
     monkeypatch.setenv("HOME", str(home))
     assert c.real_path_protected("~/work/out") is False
     assert c.real_path_protected("~/work/in") is True
+
+
+BAD_TEXT = ["a\x00b", "a\udc80b"]
+
+
+@pytest.mark.parametrize("bad", BAD_TEXT)
+@pytest.mark.parametrize("field,check", [
+    ("session", lambda bad: dict(TMUX, session=bad)),
+    ("match", lambda bad: dict(PROC, match=bad)),
+    ("path", lambda bad: dict(CHG, path="~/" + bad)),
+    ("regex", lambda bad: dict(LOG, regex=bad)),
+    ("key", lambda bad: {"name": "n", "kind": "json_above", "path": "~/a", "key": bad, "value": 1}),
+    ("where", lambda bad: {"name": "n", "kind": "json_above", "path": "~/a", "key": "k", "value": 1,
+                           "where": {bad: 1}}),
+    ("where", lambda bad: {"name": "n", "kind": "json_above", "path": "~/a", "key": "k", "value": 1,
+                           "where": {"k": bad}}),
+    ("select", lambda bad: {"name": "n", "kind": "json_value", "path": "~/a", "select": bad, "op": "present"}),
+    ("value", lambda bad: {"name": "n", "kind": "json_value", "path": "~/a", "select": "a", "op": "equals",
+                           "value": bad}),
+])
+def test_a_character_no_path_may_hold_is_refused(field, check, bad):
+    item = check(bad)
+    with pytest.raises(c.CheckRefused,
+                       match=exact("check %s %s holds a character that is not allowed" % (item["name"], field))
+                       ) as info:
+        c.validate_check(item)
+    assert info.value.code == "characters"
+    with pytest.raises(ValueError, match="character that is not allowed"):
+        c.validate_checks([item])
+
+
+HUGE = 10 ** 400
+
+
+@pytest.mark.parametrize("item", [
+    dict(BEAT, max_age=HUGE),
+    {"name": "n", "kind": "json_above", "path": "~/a", "key": "k", "value": HUGE},
+    {"name": "n", "kind": "json_above", "path": "~/a", "key": "k", "value": -HUGE},
+    {"name": "n", "kind": "json_above", "path": "~/a", "key": "k", "value": 1, "where": {"k": HUGE}},
+    {"name": "n", "kind": "json_value", "path": "~/a", "select": "a", "op": "above", "value": HUGE},
+    {"name": "n", "kind": "json_value", "path": "~/a", "select": "a", "op": "below", "value": HUGE},
+    {"name": "n", "kind": "json_value", "path": "~/a", "select": "a", "op": "equals", "value": HUGE},
+])
+def test_a_number_too_big_for_a_float_is_refused_and_never_overflows(item):
+    with pytest.raises(c.CheckRefused, match="must be"):
+        c.validate_check(item)
+    with pytest.raises(ValueError):
+        c.validate_checks([item])
+
+
+def test_a_regex_the_compiler_overflows_on_is_refused():
+    with pytest.raises(c.CheckRefused, match=exact("check err regex does not compile")):
+        c.validate_check(dict(LOG, regex="a{1,99999999999}"))
+
+
+@pytest.mark.parametrize("item,code", [
+    ("text", "shape"),
+    ({"name": "n"}, "missing_key"),
+    ({"name": "bad name", "kind": "process", "match": "x"}, "name"),
+    (dict(PROC, kind="nope"), "kind"),
+    ({"name": "n", "kind": "process"}, "missing_key"),
+    (dict(PROC, extra=1), "unknown_key"),
+    (dict(BEAT, max_age=0), "value"),
+    (dict(PROC, match=""), "value"),
+    (dict(CHG, path="/etc/x"), "path"),
+    (dict(CHG, path="~/.ssh/x"), "path"),
+    (dict(CHG, path="~/a/**"), "path"),
+    (dict(LOG, regex="("), "regex"),
+    (dict(LOG, regex="(a+)+"), "regex"),
+    ({"name": "n", "kind": "json_above", "path": "~/a", "key": "k", "value": 1, "where": {}}, "where"),
+    ({"name": "n", "kind": "json_value", "path": "~/a", "select": "a b", "op": "present"}, "select"),
+    ({"name": "n", "kind": "json_value", "path": "~/a", "select": "a[*]", "op": "present"}, "select"),
+])
+def test_every_refusal_carries_a_code_from_the_closed_set(item, code):
+    with pytest.raises(c.CheckRefused) as info:
+        c.validate_check(item)
+    assert info.value.code == code and code in c.REFUSAL_CODES
+
+
+KEY_COPIES = [".id_rsa.swp", "old_id_rsa", "backup-id_ed25519.txt", "my-id_dsa", "x.id_ecdsa.y", "old_id_xmss",
+              "_id_other", "..id_other", "Copy of id_rsa"]
+FILE_COPIES = ["netrc.bak", "_netrc", "netrc", "git-credentials.old", "_npmrc", "old_netrc", "netrc 2",
+               "prod.credentials.json"]
+SUFFIX_COPIES = ["server.key_bak", "prod.env copy", "cert.pem-old", "site.p12 2", "a.pfx+1", "b.vault-x"]
+FOLDER_COPIES = [".ssh.bak/key1", ".ssh-old/config", ".aws_backup/x", "credentials.old/y", ".kube.bak/config",
+                  ".docker.old/config.json", ".kube-old2/config", "Copy of .kube/config", ".ssh~/a",
+                  "x.ssh1-old.ssh/key"]
+
+
+@pytest.mark.parametrize("path", ["~/" + name for name in KEY_COPIES + FILE_COPIES + SUFFIX_COPIES + FOLDER_COPIES])
+def test_a_copy_of_a_protected_name_is_refused(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert c._protected(path) is True and c.real_path_protected(path) is True
+    with pytest.raises(ValueError, match="path reads a protected location"):
+        c.validate_check(_with_path("heartbeat_file", path))
+
+
+@pytest.mark.parametrize("path", ["~/boto3.log", "~/netrcfile.txt", "~/gitconfigs.md", "~/notes.keyboard.txt",
+                                  "~/app.environment.json", "~/.sshfs-notes/readme.txt", "~/.configs/app.log",
+                                  "~/.gemrc"])
+def test_a_longer_word_that_starts_like_a_protected_name_stays_watchable(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert c._protected(path) is False and c.real_path_protected(path) is False
+    c.validate_check(_with_path("heartbeat_file", path))
+
+
+@pytest.mark.parametrize("path", ["~/.claude-swap-backup/cache/usage.json", "~/.docker-desktop/log.txt",
+                                  "~/boto.log", "~/netrc.log", "~/app.config/run.log", "~/dummy.cnf",
+                                  "~/tmpnetrc"])
+def test_a_name_with_no_copy_word_set_off_from_it_is_a_name_of_its_own(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert c._protected(path) is False and c.real_path_protected(path) is False
+    c.validate_check(_with_path("heartbeat_file", path))
+
+
+@pytest.mark.parametrize("path", ["~/.claude-swap-backup/sequence.json", "~/.Claude-Swap-Backup/Sequence.json",
+                                  "~/.claude-swap-backup/credentials/1.json"])
+def test_the_account_list_of_the_switcher_is_refused(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert c._protected(path) is True and c.real_path_protected(path) is True
+    with pytest.raises(ValueError, match="path reads a protected location"):
+        c.validate_check(_with_path("heartbeat_file", path))
+
+
+@pytest.mark.parametrize("error", [OSError(22, "bad"), ValueError("embedded null byte")])
+@pytest.mark.parametrize("call", ["realpath", "samefile"])
+def test_a_path_that_cannot_be_resolved_reads_as_protected(call, error, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    real = os.path.realpath
+
+    def fail(*args, **kwargs):
+        raise error
+
+    if call == "realpath":
+        monkeypatch.setattr(c.os.path, "realpath", lambda p, **kw: fail() if str(p).endswith("x.txt") else real(p))
+    else:
+        monkeypatch.setattr(c.os.path, "samefile", fail)
+    assert c.real_path_protected("~/x.txt") is True

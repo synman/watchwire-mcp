@@ -239,6 +239,32 @@ def test_every_program_writes_a_line():
 
 
 # <<< entry: programs
+
+
+def _module_tree(path):
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def _is_a_program(path):
+    return any(isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+               and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
+               for node in _module_tree(path).body)
+
+
+def _names_its_logger_by_module_name(path):
+    return any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "getLogger"
+               and any(isinstance(arg, ast.Name) and arg.id == "__name__" for arg in node.args)
+               for node in ast.walk(_module_tree(path)))
+
+
+def test_every_program_names_its_logger_in_words():
+    """Run as a program a module is `__main__`, so a logger named by `__name__` there sits outside the
+    package's logger: its level and its switch never reach it."""
+    programs = [path for folder in ("watchwire_mcp", "pusher") for path in sorted((ROOT / folder).rglob("*.py"))
+                if _is_a_program(path)]
+    assert len(programs) >= 3, [str(path.relative_to(ROOT)) for path in programs]
+    assert [str(path.relative_to(ROOT)) for path in programs if _names_its_logger_by_module_name(path)] == []
+
 # (no `entry: registered` block: no call registers a tool, each one is a decorator)
 # (no `entry: http` block: no class here has a do_GET-style handler method, the server is an ASGI app)
 

@@ -924,3 +924,41 @@ def test_a_stamp_folder_the_probe_makes_is_private(capsys, tmp_path):
     stamp = tmp_path / "made" / "ready.json"
     probe(capsys, cswap(acct(1), acct(2)), "return-on-time", "2", "5", str(stamp))
     assert stamp.exists() and stat.S_IMODE(stamp.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_link_at_the_cache_lock_is_not_followed(capsys, tmp_path, there):
+    victim, cache = tmp_path / "victim.txt", tmp_path / "accounts.json"
+    if there:
+        victim.write_text("keep")
+        victim.chmod(0o644)
+    os.symlink(victim, f"{cache}.lock")
+    assert cached(capsys, three(), cache, "capacity") == (2, "read failed: cannot open the cache lock\n")
+    if there:
+        assert victim.read_text() == "keep" and stat.S_IMODE(victim.stat().st_mode) == 0o644
+    else:
+        assert not victim.exists()
+
+
+def test_the_cache_lock_is_made_mode_600(capsys, tmp_path):
+    cache = tmp_path / "accounts.json"
+    cached(capsys, three(), cache, "capacity")
+    assert stat.S_IMODE(os.stat(f"{cache}.lock").st_mode) == 0o600
+
+
+@pytest.mark.parametrize("before,after", [(0o2775, 0o2700), (0o1777, 0o1700), (0o755, 0o700)])
+def test_closing_a_folder_keeps_its_special_bits(capsys, tmp_path, monkeypatch, before, after):
+    folder = open_folder(tmp_path, monkeypatch)
+    os.chown(folder, -1, os.getgid())
+    folder.chmod(before)
+    assert stat.S_IMODE(folder.stat().st_mode) == before
+    assert stamp_in(capsys, folder) == (after, True)
+
+
+@pytest.mark.parametrize("path", ["ready.json", "./ready.json"])
+def test_a_stamp_path_with_no_folder_leaves_the_current_folder_alone(capsys, tmp_path, monkeypatch, path):
+    folder = open_folder(tmp_path, monkeypatch)
+    monkeypatch.chdir(folder)
+    probe(capsys, cswap(acct(1), acct(2)), "return-on-time", "2", "5", path)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+    assert stat.S_IMODE((folder / "ready.json").stat().st_mode) == 0o600

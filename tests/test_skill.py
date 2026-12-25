@@ -137,20 +137,54 @@ def test_every_backticked_name_and_phrase_exists_in_the_serving_source(name):
 ASSEMBLED = ("cswap list --json", "list-", "get-", "https://management.azure.com", "[cut: N more characters]",
              "more new ... than one read shows",
              "Mail search full: over 100 messages since the last read, older ones may be missed")
+# Every placeholder a skill writes as a word in capitals, such as NAME or WATCH-ID. Their fixed text is checked
+# piece by piece below, so a placeholder the code sends as fixed text would hide that text: the next test.
+PLACEHOLDERS = ("ACTION", "ADDRESS", "AFTER", "APP", "BEFORE", "CHAT-ID", "CHECK", "DATE", "DAYS", "ERROR",
+                "FAILED/TOTAL", "FIELD", "FIRST-LINE", "GUEST", "ID", "KEY", "LABEL", "LINE", "LOGIN", "N", "NAME",
+                "NETWORK", "NODE", "NUMBER", "OP", "OWNER/NAME", "PREDICATE", "PROJECT/REPO", "PROPERTY", "READ",
+                "RECORD", "REVIEW-STATE", "RUN", "SELECTOR", "SENDER", "SERVER/TOOL", "SHA", "SOURCE", "STATUS", "STEP",
+                "SUBJECT", "TAG", "TEXT", "TIME", "TITLE", "TRIGGER", "TYPE", "URLS", "VALUE", "VERSION", "WATCH-ID")
+# A placeholder is a whole word. The one exception is a version, which the code writes right after a "v".
+PLACEHOLDER = re.compile(r"(?:(?<![A-Za-z0-9-])|(?<=\bv))(?:%s)(?![A-Za-z0-9-])"
+                         % "|".join(sorted(map(re.escape, PLACEHOLDERS), key=len, reverse=True)))
 
 
 @each_skill
 def test_every_quoted_line_is_made_of_text_in_the_serving_source(name):
-    """A skill quotes wake lines and refusals in double quotes, with <name> where a value goes. Each piece of
-    fixed text of 4 characters or more between the values must be somewhere in the code, so an invented phrase
-    fails here. It checks the pieces, not their order, so it does not prove a whole line."""
+    """A skill quotes wake lines and refusals in double quotes, with a word in capitals such as NAME where a value
+    goes. Each piece of fixed text of 4 characters or more between the values must be somewhere in the code, so an
+    invented phrase fails here. It checks the pieces, not their order, so it does not prove a whole line."""
     body = re.sub(r"```.*?```", "", skill_text(name).split("\n---\n", 1)[1], flags=re.S)
     quotes = [quote for quote in re.findall(r'"([^"\n]+)"', body) if quote not in ASSEMBLED]
     assert len(quotes) >= 10, len(quotes)
     source = serving_source()
     pieces = [(quote, piece.strip(" .,;:")) for quote in quotes
-              for piece in re.split(r"<[^>]+>| :: |; |src=[a-z_]+", quote)]
+              for piece in re.split(PLACEHOLDER.pattern + r"| :: |; |src=[a-z_]+", quote)]
     assert [(quote, piece) for quote, piece in pieces if len(piece) >= 4 and piece not in source] == []
+
+
+def test_every_placeholder_is_used_and_none_is_fixed_text_the_code_sends():
+    """A placeholder the code also sends as fixed text would hide that text from the pieces check."""
+    text, source = "\n".join(skill_text(name) for name in SKILL_NAMES), serving_source()
+    used = set(PLACEHOLDER.findall(text))
+    assert [p for p in PLACEHOLDERS if p not in used] == []
+    assert [p for p in PLACEHOLDERS if re.search(r'"%s ' % re.escape(p), source)] == []
+
+
+@each_skill
+def test_every_capital_word_in_a_quoted_line_is_a_placeholder_or_real_text(name):
+    """A capital word that is no placeholder must be text the code sends, so an invented one fails."""
+    body = re.sub(r"```.*?```", "", skill_text(name).split("\n---\n", 1)[1], flags=re.S)
+    quotes = [quote for quote in re.findall(r'"([^"\n]+)"', body) if quote not in ASSEMBLED]
+    source = serving_source()
+    words = {word for quote in quotes for word in re.findall(r"(?<![A-Za-z0-9-])[A-Z][A-Z0-9/-]+(?![A-Za-z0-9-])", quote)}
+    assert sorted(word for word in words if word not in PLACEHOLDERS and word not in source) == []
+
+
+@each_skill
+def test_no_served_skill_holds_an_angle_bracket_placeholder(name):
+    """A client that reads a skill as markup drops <word>, so a placeholder is a word in capitals."""
+    assert re.findall(r"<[A-Za-z][^>\n]*>?", skill_text(name)) == []
 
 
 def test_every_check_kind_and_source_is_named_in_the_skill():
