@@ -145,6 +145,13 @@ def test_a_raise_leaves_every_other_watch_alone(store, clock, floor):  # noqa: F
     assert "raised_from" not in timer.public(store.get("same")["cursor"])
 
 
+def test_a_raise_never_reads_a_watch_of_another_source(store, clock, floor, caplog):  # noqa: F811
+    caplog.set_level(logging.INFO, logger="watchwire_mcp")
+    store.add("kb", "kb", {"topic": "a", "every": "30m"}, OWNER, now=T0, cursor={"seen": 1})
+    poller.raise_timers(store, "4h")
+    assert store.get("kb")["target"] == {"topic": "a", "every": "30m"} and not caplog.records
+
+
 def test_with_no_floor_nothing_is_raised(store, clock):  # noqa: F811
     before = stored(store, {"every": "1m"}, ticks=1)
     poller.raise_timers(store, None)

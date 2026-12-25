@@ -818,7 +818,7 @@ FILE_COPIES = ["netrc.bak", "_netrc", "netrc", "git-credentials.old", "_npmrc", 
                "prod.credentials.json"]
 SUFFIX_COPIES = ["server.key_bak", "prod.env copy", "cert.pem-old", "site.p12 2", "a.pfx+1", "b.vault-x"]
 FOLDER_COPIES = [".ssh.bak/key1", ".ssh-old/config", ".aws_backup/x", "credentials.old/y", ".kube.bak/config",
-                  ".docker.old/config.json", ".kube-old2/config", "Copy of .kube/config", ".ssh~/a",
+                  ".docker.old/config.json", ".kube-old2/config", "Copy of .kube/config", ".ssh~/a", ".docker~/x.log",
                   "x.ssh1-old.ssh/key", "ssh-old/x", "docker-backup/x.log", "old_config/x", "aws 2/x",
                   "Copy of claude/x", "ssh/x", "_gnupg/x", "password-store/x"]
 PAIR_COPIES = [".claude-swap-backup.old/sequence.json", "claude-swap-backup/sequence.json",
@@ -848,7 +848,8 @@ def test_a_longer_word_that_starts_like_a_protected_name_stays_watchable(path, t
 @pytest.mark.parametrize("path", ["~/.claude-swap-backup/cache/usage.json", "~/.docker-desktop/log.txt",
                                   "~/boto.log", "~/netrc.log", "~/app.config/run.log", "~/dummy.cnf",
                                   "~/tmpnetrc", "~/backup/app/heartbeat", "~/Library/Logs/x.log", "~/keychain.md",
-                                  "~/Library/old/Keychains.txt", "~/sequence.json"])
+                                  "~/Library/old/Keychains.txt", "~/sequence.json",
+                                  "~/app/sequence.json", "~/work/keychains/x.log"])
 def test_a_name_with_no_copy_word_set_off_from_it_is_a_name_of_its_own(path, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert c._protected(path) is False and c.real_path_protected(path) is False
