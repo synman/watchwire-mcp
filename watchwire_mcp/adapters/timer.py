@@ -19,15 +19,16 @@ DEFAULT_DAYS = 30        # how long a repeating timer runs, and how long a one-s
 MAX_HELD = 3             # due times passed over for an unanswered wake before the timer speaks again
 MAX_RESET_BY = 10
 MAX_REASON = 200
+LATE_SECONDS = 120       # a wake this late says so, and counts as late for the shortest repeat
 UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 DURATION = re.compile(r"([1-9][0-9]{0,8})([smhd])")
 
 
 def seconds(text, name):
-    """A duration such as 90s, 20m, 2h or 1d as whole seconds, never under a minute. Raises ValueError."""
+    """A duration such as 90s, 45m, 4h or 1d as whole seconds, never under a minute. Raises ValueError."""
     match = DURATION.fullmatch(text) if isinstance(text, str) else None
     if not match:
-        raise ValueError("timer %s must be a whole number and a unit, such as 90s, 20m, 2h or 1d" % name)
+        raise ValueError("timer %s must be a whole number and a unit, such as 90s, 45m, 4h or 1d" % name)
     value = int(match.group(1)) * UNITS[match.group(2)]
     if value > MAX_SECONDS:
         raise ValueError("timer %s must be at most 366 days" % name)
@@ -39,6 +40,14 @@ def rounded(text, name):
     match = DURATION.fullmatch(text)
     raised = match and int(match.group(1)) * UNITS[match.group(2)] < MIN_SECONDS
     return "%s %s is under a minute, so it became 60s" % (name, text) if raised else None
+
+
+def check_floor(text, name, floor):
+    """Raise ValueError when a repeat comes sooner than floor, the shortest this service allows, if it sets one."""
+    if floor is not None and seconds(text, name) < seconds(floor, "floor"):
+        raise ValueError("timer %s %s is under %s, the shortest repeat this service allows (WATCHWIRE_TIMER_FLOOR). "
+                         "To be woken sooner, watch the thing you wait for: it wakes you when it changes"
+                         % (name, text, floor))
 
 
 def _clock_time(text):
@@ -70,8 +79,8 @@ def _step(target):
     return seconds(target.get("after"), "after")
 
 
-def check_target(target, now):
-    """Raise ValueError unless target is a timer this module can run from now on."""
+def check_target(target, now, floor=None):
+    """Raise ValueError unless target is a timer this module can run from now on, no more often than floor."""
     every, after, at = target.get("every"), target.get("after"), target.get("at")
     if every is None and after is None and at is None:
         raise ValueError("timer needs every (repeat), after (one delay) or at (a clock time)")
@@ -79,6 +88,7 @@ def check_target(target, now):
         raise ValueError("timer takes after or at, not both")
     if every is not None:
         seconds(every, "every")
+        check_floor(every, "every", floor)
     if after is not None:
         seconds(after, "after")
     if at is not None:
@@ -125,11 +135,30 @@ def default_expiry(target, state, now):
     return first + DEFAULT_DAYS * 86400
 
 
-def _advance(target, due, now):
-    """The first repeat after now on the rhythm that due sits on, and how many repeats went by unsent."""
+def raised(target, state, floor):
+    """The (target, state) of a stored repeating timer brought up to floor, or None when it needs no change. The
+    next tick moves by what the repeat gained, but a first tick the owner set with after or at stays."""
+    every = target.get("every")
+    if floor is None or every is None:
+        return None
+    gained = seconds(floor, "floor") - seconds(every, "every")
+    if gained <= 0:
+        return None
+    after = dict(state, raised_from=state.get("raised_from") or every)
+    if state["ticks"] or (target.get("after") is None and target.get("at") is None):
+        after["next"] = state["next"] + gained
+    return dict(target, every=floor), after
+
+
+def _advance(target, due, now, floor=None):
+    """The first repeat after now on the rhythm that due sits on, and how many repeats went by unsent. floor is
+    given when a wake goes out now: after a late one the next would come too soon, so it moves one repeat on."""
     every = seconds(target.get("every"), "every")
     steps = max(0, now - due) // every + 1
-    return due + steps * every, steps - 1
+    following = due + steps * every
+    if floor is not None and now - due >= LATE_SECONDS and following < now + seconds(floor, "floor"):
+        following += every
+    return following, steps - 1
 
 
 def passes_over(target, state):
@@ -142,14 +171,14 @@ def passed_over(target, state, now):
     return dict(state, next=following, held=min(MAX_HELD, state["held"] + 1 + missed))
 
 
-def line(target, state, now):
+def line(target, state, now, floor=None):
     """The text of a wake: which tick it is, what was missed, and when the next one is."""
     parts = ["Timer tick %d" % (state["ticks"] + 1)]
     late = now - state["next"]
-    if late >= 120:
+    if late >= LATE_SECONDS:
         parts.append("%s late, your session or the service was away" % _span(late // 60 * 60))
     if target.get("every") is not None:
-        following, missed = _advance(target, state["next"], now)
+        following, missed = _advance(target, state["next"], now, floor)
         if missed:
             parts.append("%d missed and folded into this one" % missed)
         if state["held"]:
@@ -164,11 +193,11 @@ def line(target, state, now):
     return "; ".join(parts)
 
 
-def fired(target, state, now):
+def fired(target, state, now, floor=None):
     """The schedule after a sent wake, or None when the timer is done."""
     if target.get("every") is None:
         return None
-    following, _missed = _advance(target, state["next"], now)
+    following, _missed = _advance(target, state["next"], now, floor)
     return dict(state, next=following, ticks=state["ticks"] + 1, waiting=True, held=0, quiet=False,
                 quiet_run=state["quiet_run"] if state["quiet"] else 0, reason=None)
 
@@ -200,6 +229,9 @@ def answered(state, now, next_in=None, reason=None, quiet=False):
 
 
 def public(state):
-    """The schedule as watch_list shows it."""
-    return {"next_at": state["next"], "ticks": state["ticks"], "quiet_run": state["quiet_run"],
-            "waiting_for_answer": state["waiting"], "held": state["held"], "reason": state["reason"]}
+    """The schedule as watch_list shows it. raised_from is there only for a timer raised() changed."""
+    shown = {"next_at": state["next"], "ticks": state["ticks"], "quiet_run": state["quiet_run"],
+             "waiting_for_answer": state["waiting"], "held": state["held"], "reason": state["reason"]}
+    if state.get("raised_from"):
+        shown["raised_from"] = state["raised_from"]
+    return shown

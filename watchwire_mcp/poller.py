@@ -71,6 +71,21 @@ def patch_process(store, clock=time.time):
     process.default_call = lambda tool, args: store.get_report(args["node"], now=int(clock()))
 
 
+def raise_timers(store, floor):
+    """At start, bring each stored timer that repeats more often than floor up to it. A timer is never dropped:
+    one that cannot be read is left for the first round, which stops it and tells its owner."""
+    if floor is None:
+        return
+    for wid, held in sorted(store.poll_set().items()):
+        if held["source"] != "timer":
+            continue
+        try:
+            if store.change_target(wid, lambda target, state: timer.raised(target, state, floor)):
+                log.info("timer raised to the shortest repeat: wid=%s every=%s", wid, floor)
+        except Exception as exc:
+            log.warning("timer not raised: wid=%s error=%s", wid, type(exc).__name__)
+
+
 def start_runtime(token):
     direct = [config.public_host()] if config.public_host() else []
     direct += [urllib.parse.urlsplit(url).hostname for url in config.mcp_urls().values()]
@@ -113,6 +128,7 @@ class Poller:
         self.fails = {}
         self.seen = {}
         self.recent = {}
+        self.floor = config.timer_floor()
         self.timer_tried = {}  # wid -> when a due timer last failed to reach its owner
         self._client = None
         self._client_lock = threading.Lock()
@@ -191,7 +207,7 @@ class Poller:
                 elif timer.passes_over(target, state):
                     self._change_timer(wid, state["next"], lambda s: timer.passed_over(target, s, now))
                 else:
-                    lines.append("NEW %s src=timer :: %s" % (wid, timer.line(target, state, now)))
+                    lines.append("NEW %s src=timer :: %s" % (wid, timer.line(target, state, now, self.floor)))
                     due[wid] = state["next"]
             except Exception as exc:
                 log.warning("timer unusable, stopping: wid=%s error=%s", wid, type(exc).__name__)
@@ -337,7 +353,7 @@ class Poller:
                 self.timer_tried.pop(wid, None)
                 if due.get(wid) is not None:
                     target = timers[wid]["target"]
-                    self._change_timer(wid, due[wid], lambda s, t=target: timer.fired(t, s, now))
+                    self._change_timer(wid, due[wid], lambda s, t=target: timer.fired(t, s, now, self.floor))
             for wid, held in timers.items():
                 if held["owner"] == owner and group["wids"].intersection(held["target"].get("reset_by") or ()):
                     self._change_timer(wid, None, lambda s, t=held["target"]: timer.pushed(t, s, now))

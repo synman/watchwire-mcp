@@ -18,6 +18,7 @@
 #   WATCHWIRE_DEPLOY_MCP_SERVERS comma list of MCP mount names an mcp watch may call (default empty: none)
 #   WATCHWIRE_DEPLOY_MCP_URLS    comma list of name=url for MCP servers at their own address (default empty: none)
 #   WATCHWIRE_DEPLOY_AGENT_TAGS comma list of agent chat tags with no hyphen (default empty: none)
+#   WATCHWIRE_DEPLOY_TIMER_FLOOR shortest repeat a timer may have, such as 4h (default empty: none)
 #   WATCHWIRE_DEPLOY_PROBE_HOSTS comma list of hosts an http_probe watch may reach (default empty: none)
 #   WATCHWIRE_DEPLOY_HOSTS       comma list of the node names the service serves (required)
 #   WATCHWIRE_DEPLOY_SENDER      session@host each wake is sent from (required)
@@ -83,6 +84,8 @@ MCP_URLS="${WATCHWIRE_DEPLOY_MCP_URLS:-}"
 [[ "$MCP_URLS" =~ ^[A-Za-z0-9_.,:/=-]*$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_MCP_URLS is not a comma list of name=url"; exit 2; }
 AGENT_TAGS="${WATCHWIRE_DEPLOY_AGENT_TAGS:-}"
 [[ "$AGENT_TAGS" =~ ^[A-Za-z0-9_.,-]*$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_AGENT_TAGS is not a comma list of tags"; exit 2; }
+TIMER_FLOOR="${WATCHWIRE_DEPLOY_TIMER_FLOOR:-}"
+[[ "$TIMER_FLOOR" =~ ^([1-9][0-9]{0,8}[smhd])?$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_TIMER_FLOOR is not a length of time such as 4h"; exit 2; }
 PROBE_HOSTS="${WATCHWIRE_DEPLOY_PROBE_HOSTS:-}"
 [[ "$PROBE_HOSTS" =~ ^[A-Za-z0-9.,-]*$ ]] || { echo "REFUSED: WATCHWIRE_DEPLOY_PROBE_HOSTS is not a comma list of hosts"; exit 2; }
 HOSTS="${WATCHWIRE_DEPLOY_HOSTS:-}"
@@ -251,10 +254,10 @@ fi
 render_unit() {
     local tmpl="$1" inst="$2"
     remote 'mkdir -p .config/systemd/user "$5"
-sed -e "s|@APP_DIR@|%h/$1|g" -e "s|@PYTHON@|%h/$4|g" -e "s|@STATE_DIR@|%h/$5|g" -e "s|@PORT@|$6|g" -e "s|@PUBLIC_HOST@|$7|g" -e "s|@HOSTS@|$8|g" -e "s|@SENDER@|$9|g" -e "s|@OWNER@|${10}|g" -e "s|@MCP_SERVERS@|${11#servers:}|g" -e "s|@MCP_URLS@|${12#urls:}|g" -e "s|@PROBE_HOSTS@|${13#probes:}|g" -e "s|@AGENT_TAGS@|${14#tags:}|g" "$1/deploy/$2" > ".config/systemd/user/$3.new"
+sed -e "s|@APP_DIR@|%h/$1|g" -e "s|@PYTHON@|%h/$4|g" -e "s|@STATE_DIR@|%h/$5|g" -e "s|@PORT@|$6|g" -e "s|@PUBLIC_HOST@|$7|g" -e "s|@HOSTS@|$8|g" -e "s|@SENDER@|$9|g" -e "s|@OWNER@|${10}|g" -e "s|@MCP_SERVERS@|${11#servers:}|g" -e "s|@MCP_URLS@|${12#urls:}|g" -e "s|@PROBE_HOSTS@|${13#probes:}|g" -e "s|@AGENT_TAGS@|${14#tags:}|g" -e "s|@TIMER_FLOOR@|${15#floor:}|g" "$1/deploy/$2" > ".config/systemd/user/$3.new"
 chmod 0644 ".config/systemd/user/$3.new"
 mv ".config/systemd/user/$3.new" ".config/systemd/user/$3"
-sha256sum ".config/systemd/user/$3"' "$REMOTE_APP" "$tmpl" "$inst" "$REMOTE_PY" "$REMOTE_STATE" "$PORT" "$PUBLIC_HOST" "$HOSTS" "$SENDER" "$OWNER" "servers:$MCP_SERVERS" "urls:$MCP_URLS" "probes:$PROBE_HOSTS" "tags:$AGENT_TAGS"  # ssh drops an empty argument, so each optional value carries a prefix
+sha256sum ".config/systemd/user/$3"' "$REMOTE_APP" "$tmpl" "$inst" "$REMOTE_PY" "$REMOTE_STATE" "$PORT" "$PUBLIC_HOST" "$HOSTS" "$SENDER" "$OWNER" "servers:$MCP_SERVERS" "urls:$MCP_URLS" "probes:$PROBE_HOSTS" "tags:$AGENT_TAGS" "floor:$TIMER_FLOOR"  # ssh drops an empty argument, so each optional value carries a prefix
 }
 
 step "remote: install the unit file and the log rotation service and timer from ~/$REMOTE_APP into ~/.config/systemd/user/"

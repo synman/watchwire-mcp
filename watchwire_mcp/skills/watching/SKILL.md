@@ -87,12 +87,12 @@ Preview with `watch_add` and no `confirmed`, then add with `confirmed` true. `wa
 
 ## Timers
 
-- Give one of `every` (a repeat such as `20m`, `2h` or `1d`), `after` (one delay) or `at` (one clock time with an offset). `every` may join `after` or `at` for the first tick.
+- Give one of `every` (a repeat such as `4h` or `1d`), `after` (one delay) or `at` (one clock time with an offset). `every` may join `after` or `at` for the first tick.
+- A service may set a shortest repeat. `watch_sources` says it in the timer's `use_for`. A shorter `every`, or a shorter `next_in` on a repeating timer, is refused. `after` and `at` are free. Do not chain them into a faster loop: watch the thing you wait for. A step under a minute becomes 60 seconds, and the answer says so.
 - `reset_by` takes up to 10 ids of your other non-timer watches. When one wakes you, the next tick moves at least one full step later.
 - `hold_unanswered` true, with `every`, holds each due tick until you answer with `watch_tick`. After 3 held ticks the timer speaks again.
 - `watch_tick` sets the next tick with `next_in`, at least a minute away. `reason` says why, in 200 characters or fewer. `quiet` true counts a tick that changed nothing.
 - A timer ends after 30 days unless `days` says otherwise. A timer takes no `once`.
-- A step under a minute becomes 60 seconds, and the answer says so.
 - Put the loop's prompt in `instructions`. A session loop dies with its session. A timer does not.
 
 ## Changing a watch

@@ -8,12 +8,13 @@ import urllib.parse
 
 from watchwire_mcp import log_switch
 
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 RELAY_SESSION = "watchwire-relay"
 _MCP_URLS_REFUSAL = ("WATCHWIRE_MCP_URLS must be name=url pairs, each name once, each url https or http to a "
                      "loopback host, with no credential, query or fragment")
 _MCP_BEARERS_REFUSAL = ("WATCHWIRE_MCP_BEARERS must be name=bearer pairs and each WATCHWIRE_MCP_BEARER.<name> file one "
                         "bearer, each name once, no space in a bearer")
+_TIMER_FLOOR_REFUSAL = "WATCHWIRE_TIMER_FLOOR must be a whole number and a unit, such as 4h, and at most 366 days"
 _AGENT_URL_REFUSAL = "WATCHWIRE_AGENT_URL must be https, or http to a loopback host, with no path"
 
 log = logging.getLogger(__name__)
@@ -194,6 +195,20 @@ def _is_loopback(host):
 def relay_bearer():
     value = (secret("RELAY_BEARER") or "").strip()
     return value or None
+
+
+def timer_floor():
+    """The shortest repeat a timer may have, such as 4h, from WATCHWIRE_TIMER_FLOOR, or None when unset.
+    Raises ValueError, without echoing the value, on one that is no length of time."""
+    from watchwire_mcp.adapters import timer
+    value = (env("TIMER_FLOOR") or "").strip()
+    if not value:
+        return None
+    try:
+        timer.seconds(value, "floor")
+    except ValueError:
+        raise ValueError(_TIMER_FLOOR_REFUSAL) from None
+    return value
 
 
 def owner_contact():

@@ -89,6 +89,12 @@ USE_FOR = {
 }
 
 
+def use_for(source):
+    """What wakes you, and for a timer the shortest repeat when this service sets one."""
+    floor = config.timer_floor() if source == "timer" else None
+    return USE_FOR[source] + ("; the shortest repeat here is %s" % floor if floor else "")
+
+
 def no_fit():
     """What to do when no source fits, so the gap reaches the owner instead of becoming a private poller."""
     return ("Nothing fits, or it is not set up here yet? You are welcome to ask: tell %s what should wake you "
@@ -616,12 +622,12 @@ def build_server(store):
         for source in sorted(SOURCES):
             reason = availability.unavailable(source)
             if reason is not None:
-                unavailable.append({"source": source, "use_for": USE_FOR[source], "reason": reason,
+                unavailable.append({"source": source, "use_for": use_for(source), "reason": reason,
                                     "needs": availability.needs(source),
                                     "ask": availability.invitation(source, reason)})
                 continue
             required, optional = SOURCE_FIELDS[source]
-            sources.append({"source": source, "use_for": USE_FOR[source], "required": sorted(required),
+            sources.append({"source": source, "use_for": use_for(source), "required": sorted(required),
                             "optional": sorted(optional)})
         return {"how_to_choose": list(HOW_TO_CHOOSE), "count": len(sources), "sources": sources, "unavailable": unavailable,
                 "mcp_servers": sorted(mcp_source.servers()), "no_fit": no_fit()}
@@ -642,7 +648,8 @@ def build_server(store):
         Returns: count and watches. Each watch has id, source, target, owner, expires (epoch
         seconds, null for no expiry), closed, stopped (a reason, or null), created, last_event_at,
         once (true when it ends after its first wake) and instructions (null when none were saved). A timer also has timer: next_at (epoch
-        seconds), ticks, quiet_run, waiting_for_answer, held and reason. An empty list covers only this owner and
+        seconds), ticks, quiet_run, waiting_for_answer, held and reason, and raised_from, its old repeat, if this service raised it
+        to its shortest one. An empty list covers only this owner and
         state: ask with state all before you call a watch missing.
         """
         if not config.owner_host_ok(owner):
@@ -779,7 +786,7 @@ def build_server(store):
             from watchwire_mcp.adapters import mcp as mcp_source
             mcp_source.validate(target)
         if source == "timer":
-            timer.check_target(target, int(time.time()))
+            timer.check_target(target, int(time.time()), config.timer_floor())
             _check_reset_by(target, owner, store)
             if once:
                 raise ValueError(ONCE_TIMER)
@@ -902,7 +909,7 @@ def build_server(store):
     def watch_tick(
         watch_id: Annotated[str, Field(description="Id of one of your timer watches")],
         owner: Annotated[str, Field(description="Owner as " + owner_help() + "; must match the watch's owner")],
-        next_in: Annotated[str | None, Field(description="When to wake you next, counted from now, such as 90s, 25m or 2h; at least a minute. Omit to keep the time already set.")] = None,
+        next_in: Annotated[str | None, Field(description="When to wake you next, counted from now, such as 45m or 6h; at least a minute. On a repeating timer, at least the shortest repeat watch_sources gives. Omit to keep the time already set.")] = None,
         reason: Annotated[str | None, Field(description="One line on why you chose that time, at most 200 characters. watch_list and the next wake show it. Never a credential.")] = None,
         quiet: Annotated[bool, Field(description="True when this tick changed nothing. Quiet ticks in a row are counted; False ends the run.")] = False,
         confirmed: Annotated[bool, Field(description="False returns a preview; True saves the answer")] = False,
@@ -932,6 +939,8 @@ def build_server(store):
         now = int(time.time())
 
         def change(state):
+            if next_in is not None and watch["target"].get("every") is not None:
+                timer.check_floor(next_in, "next_in", config.timer_floor())
             after = timer.answered(state, now, next_in, reason, quiet)
             if next_in is not None and watch["expires"] is not None and after["next"] >= watch["expires"]:
                 raise ValueError("next_in is past the timer's own end; add a new timer with more days")
@@ -1156,6 +1165,11 @@ def main():
     except ValueError:
         log.error("mcp bearers invalid, refusing to start")
         raise SystemExit(1) from None
+    try:
+        floor = config.timer_floor()
+    except ValueError:
+        log.error("timer floor invalid, refusing to start")
+        raise SystemExit(1) from None
     relay_hash = None
     if agent:
         bearer = config.relay_bearer()
@@ -1174,6 +1188,7 @@ def main():
 
     poller.patch_github()
     poller.patch_process(store)
+    poller.raise_timers(store, floor)
     poller.start_runtime(admin_token)
     mcp = build_server(store)
     gate = AdminTokenGate(hashlib.sha256(value.encode("utf-8")).hexdigest())

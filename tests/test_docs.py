@@ -278,6 +278,7 @@ START_REFUSALS = [
     "relay bearer too short, refusing to start",
     "relay bearer equals the admin token, refusing to start",
     "agent url invalid, refusing to start",
+    "timer floor invalid, refusing to start",
 ]
 
 

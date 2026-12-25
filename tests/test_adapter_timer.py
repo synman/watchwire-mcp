@@ -255,10 +255,10 @@ def test_a_broken_schedule_stops_only_its_own_timer(store, loop):
 
 
 def test_the_wake_line_in_the_guide_is_the_real_one():
-    state = dict(timer.start({"every": "25m"}, T0), next=1769868000, ticks=3, quiet=True, quiet_run=2,
-                 reason="run takes 20m")
-    line = timer.line({"every": "25m"}, state, state["next"])
-    assert line == ("Timer tick 4; 2 quiet in a row; next at 2026-01-31T14:25:00Z; reason given: run takes 20m")
+    state = dict(timer.start({"every": "4h"}, T0), next=1769868000, ticks=3, quiet=True, quiet_run=2,
+                 reason="run takes 5h")
+    line = timer.line({"every": "4h"}, state, state["next"])
+    assert line == ("Timer tick 4; 2 quiet in a row; next at 2026-01-31T18:00:00Z; reason given: run takes 5h")
     with open(__file__.replace("tests/test_adapter_timer.py", "docs/operators-guide.md"), encoding="utf-8") as f:
         assert "NEW tuning-loop src=timer :: " + line in f.read()
 

@@ -212,6 +212,21 @@ class Store:
                 c.execute("UPDATE watches SET cursor = ? WHERE id = ?", (_dump(after), watch_id))
         return after
 
+    def change_target(self, watch_id, change):
+        """Replace an active watch's target and cursor by change(target, cursor), read and written as one step.
+        change returning None leaves the watch as it is. Returns True when it changed. Raises KeyError."""
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT target, cursor FROM watches WHERE id = ? AND closed = 0 AND stopped IS NULL",
+                            (watch_id,)).fetchone()
+            if row is None:
+                raise KeyError(watch_id)
+            after = change(json.loads(row["target"]), json.loads(row["cursor"]))
+            if after is not None:
+                c.execute("UPDATE watches SET target = ?, cursor = ? WHERE id = ?",
+                          (_dump(after[0]), _dump(after[1]), watch_id))
+        return after is not None
+
     def record_events(self, watch_id, events, now=None):
         now = _clock(now)
         with self._conn() as c:

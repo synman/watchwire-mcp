@@ -422,19 +422,20 @@ A `timer` watch wakes you when time passes. It reads nothing and needs no setup.
 
 ```json
 {"watch_id": "tuning-loop", "source": "timer", "owner": "<session>@<host>",
- "target": {"every": "25m", "reset_by": ["build-watch"]},
+ "target": {"every": "4h", "reset_by": ["build-watch"]},
  "instructions": "Read the last run. Tune one setting. Start the next run.", "confirmed": false}
 ```
 
 | You want | Target |
 |---|---|
-| a wake every 25 minutes | `{"every": "25m"}` |
-| one wake in 2 hours | `{"after": "2h"}` |
+| a wake every 4 hours | `{"every": "4h"}` |
+| one wake in 6 hours | `{"after": "6h"}` |
 | one wake at a clock time | `{"at": "2026-01-31T09:00-05:00"}` |
-| the first wake soon, then a repeat | `{"after": "5m", "every": "1h"}` |
+| the first wake soon, then a repeat | `{"after": "5m", "every": "6h"}` |
 
 - **What to do on each tick** goes in `instructions`. Every wake shows that text again, line for line.
 - **Set your own pace.** `watch_tick` with `next_in` moves the next tick and `reason` says why. The repeat goes on from there, so a forgotten answer never ends the loop.
+- **Shortest repeat.** `WATCHWIRE_TIMER_FLOOR`, such as `4h`, is the shortest repeat this service allows; unset, there is none. `watch_add` refuses a shorter `every`, `watch_tick` refuses a shorter `next_in` on a repeating timer, and `watch_sources` names the length. One-time timers, and the first tick of a repeat, stay free. At start the service raises each stored timer that repeats more often, moves its next tick by the difference and logs `timer raised to the shortest repeat`; it drops none, and `watch_list` shows the old repeat as `raised_from`. After a wake that came 2 minutes late or more, the next tick waits one repeat longer when it would otherwise come too soon. A value that is no length of time stops the start with `timer floor invalid, refusing to start` (proof: `adapters/timer.py` `check_floor`, `raised`, `_advance`; `tests/test_timer_floor.py`).
 - **Quiet ticks.** `watch_tick` with `quiet` true counts ticks that changed nothing. The next wake gives the count in one line.
 - **Heartbeat.** `reset_by` names your other watches. When one of them wakes you, the next tick moves to at least one full step later, so both never come together.
 - **Wait for me.** With `hold_unanswered` true, a due tick is held while your last one has no `watch_tick`. After 3 held ticks it speaks again and says so.
@@ -444,7 +445,7 @@ A `timer` watch wakes you when time passes. It reads nothing and needs no setup.
 A tick can come up to 15 s late, one service loop tick. The line reads (proof: `adapters/timer.py` `line`; `tests/test_adapter_timer.py`):
 
 ```
-NEW tuning-loop src=timer :: Timer tick 4; 2 quiet in a row; next at 2026-01-31T14:25:00Z; reason given: run takes 20m
+NEW tuning-loop src=timer :: Timer tick 4; 2 quiet in a row; next at 2026-01-31T18:00:00Z; reason given: run takes 5h
 ```
 
 ## Slow test suites

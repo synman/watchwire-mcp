@@ -193,12 +193,13 @@ def test_the_deploy_renders_every_unit_token():
     program = line.split(' "$1/deploy/$2"')[0] + ' "$2"'
     unit = os.path.join(APP_DIR, "deploy", "watchwire-mcp.service")
     args = ["app", unit, "u", "py", "state", "8791", "w.example.test", "node-a,node-b", "relay@node-b", "ops",
-            "servers:", "urls:a=https://a.example.test/mcp", "probes:p.example.test,127.0.0.1", "tags:helper,robot"]
+            "servers:", "urls:a=https://a.example.test/mcp", "probes:p.example.test,127.0.0.1", "tags:helper,robot", "floor:4h"]
     done = subprocess.run(["bash", "-uc", program, "bash", *args], capture_output=True, text=True, check=True)
     body = [row for row in done.stdout.splitlines() if not row.startswith("#")]
     for row in ("WATCHWIRE_HOSTS=node-a,node-b", "WATCHWIRE_SENDER=relay@node-b", "WATCHWIRE_OWNER=ops",
                 "WATCHWIRE_MCP_SERVERS=", "WATCHWIRE_MCP_URLS=a=https://a.example.test/mcp",
-                "WATCHWIRE_PROBE_HOSTS=p.example.test,127.0.0.1", "WATCHWIRE_AGENT_TAGS=helper,robot"):
+                "WATCHWIRE_PROBE_HOSTS=p.example.test,127.0.0.1", "WATCHWIRE_AGENT_TAGS=helper,robot",
+                "WATCHWIRE_TIMER_FLOOR=4h"):
         assert "Environment=" + row in body, row
     assert not [row for row in body if re.search(r"@[A-Z_]+@", row)]
 
