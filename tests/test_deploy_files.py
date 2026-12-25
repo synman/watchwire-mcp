@@ -1,6 +1,7 @@
 """Checks the image and the example compose file. No network."""
 
 import os
+import plistlib
 import re
 import urllib.error
 import urllib.request
@@ -252,6 +253,13 @@ def test_every_token_in_the_rotate_templates_is_one_deploy_replaces(name):
                           cwd=os.path.join(APP_DIR, "deploy"))
     body = [row for row in done.stdout.splitlines() if not row.startswith("#")]  # comments name the tokens
     assert not [row for row in body if re.search(r"@[A-Z_]+@", row)]
+
+
+def test_the_mac_pusher_example_asks_launchd_for_an_app_priority():
+    """Without it launchd runs the pusher and every probe it starts at a lower priority, and on a busy Mac a
+    probe then runs past its time limit and reads as unread."""
+    plist = plistlib.loads(read_deploy("pusher/watchwire-push.plist.example").encode())
+    assert plist["ProcessType"] == "Interactive"
 
 
 def test_the_pusher_rotation_examples_hold_the_settings_and_the_hourly_schedule():

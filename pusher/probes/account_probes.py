@@ -165,7 +165,7 @@ def _active(data):
 
 def _settings(run, cswap, deadline):
     """Each setting's text, empty when it is not set, or None for one that could not be read. One call answers
-    all three: a start of cswap takes over a second on a loaded machine, and three more of them did not fit."""
+    all three, so a reading costs two starts of cswap."""
     try:
         data = json.loads(_run(run, [cswap, "config", "list", "--json"], deadline))
         values = {row["key"]: row["value"] for row in data["settings"]} if data["schemaVersion"] == 1 else {}

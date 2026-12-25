@@ -115,7 +115,7 @@ Refusals you may meet:
    | `StandardOutPath` | `<stdout-log-path>` | A log file outside the repo. |
    | `StandardErrorPath` | `<stderr-log-path>` | A log file outside the repo. The pusher's log lines go to stderr. |
 
-   The plist sets `RunAtLoad` true and `KeepAlive` true (proof: the plist example). A config error makes the pusher exit with code 2 at once. `KeepAlive` then makes launchd start it again, so a bad config shows as repeated starts. Read the stderr log for the `config error:` line (proof: `watch_push.py` `main`).
+   The plist sets `RunAtLoad` true, `KeepAlive` true and `ProcessType` `Interactive` (proof: the plist example). Keep `ProcessType`: without it launchd runs the pusher and its probes at a lower priority than an app, and on a busy Mac a probe can run past its 10 second limit and read as unread. A config error makes the pusher exit with code 2 at once. `KeepAlive` then makes launchd start it again, so a bad config shows as repeated starts. Read the stderr log for the `config error:` line (proof: `watch_push.py` `main`).
 
 6. Load it. It is standard launchd usage:
 

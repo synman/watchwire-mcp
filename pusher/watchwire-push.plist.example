@@ -20,6 +20,8 @@
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <key>StandardOutPath</key>
     <string>&lt;stdout-log-path&gt;</string>
     <key>StandardErrorPath</key>
