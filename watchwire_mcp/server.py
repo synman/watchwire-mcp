@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import sys
 import threading
 import time
@@ -349,6 +350,10 @@ def _check_process_target(target, store):
 # The web server's own access line holds the request's path and whole query, which a caller with no bearer
 # chooses, so it is off. The service's own lines say which tool ran and what was refused.
 UVICORN_LOGGING = {"log_level": "info", "access_log": False}
+# A stop waits this long for open requests, then this long for the poller. The sum must stay under the host's
+# own limit: 90 s for systemd, stop_grace_period for the container (deploy/compose.example.yaml).
+STOP_REQUESTS_SECONDS = 5
+STOP_POLLER_SECONDS = 30
 TOKENLESS_MAX_BODY = 1024 * 1024
 TOKENLESS_BODY_SECONDS = 30.0
 DROPPED_BODY_SECONDS = 2.0  # how long EarlyAnswer reads on, once the answer to a body is decided
@@ -1268,11 +1273,15 @@ def main():
     thread.start()
     log.info("start version=%s sdk=%s", config.VERSION, importlib.metadata.version("mcp"))
     log.info("listening port=%s", config.port())
+    # uvicorn sends itself the same signal again once it has stopped. The default SIGTERM would end the process
+    # there, before the finally below. This handler raises KeyboardInterrupt instead, which uvicorn.run takes.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        uvicorn.run(app, host=config.bind(), port=config.port(), **UVICORN_LOGGING)
+        uvicorn.run(app, host=config.bind(), port=config.port(), timeout_graceful_shutdown=STOP_REQUESTS_SECONDS,
+                    **UVICORN_LOGGING)
     finally:
         stop.set()
-        thread.join(timeout=30)
+        thread.join(timeout=STOP_POLLER_SECONDS)
 
 
 if __name__ == "__main__":

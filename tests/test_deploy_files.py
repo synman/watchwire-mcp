@@ -9,6 +9,8 @@ import urllib.request
 import pytest
 import yaml
 
+from watchwire_mcp import server
+
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPOSE = os.path.join(APP_DIR, "deploy", "compose.example.yaml")
 DOCKERFILE = os.path.join(APP_DIR, "Dockerfile")
@@ -89,6 +91,13 @@ def test_image_ends_with_latest_tag(service):
 
 def test_host_networking(service):
     assert service["network_mode"] == "host"
+
+
+def test_the_stop_limit_outlasts_the_service_own_waits(service):
+    with open(os.path.join(APP_DIR, "docs", "install-guide.md"), encoding="utf-8") as fh:
+        guide = re.findall(r"^ +stop_grace_period: (\d+)s$", fh.read(), re.M)
+    assert guide == [service["stop_grace_period"].removesuffix("s")]
+    assert int(guide[0]) > server.STOP_REQUESTS_SECONDS + server.STOP_POLLER_SECONDS
 
 
 def test_healthcheck_present(service):

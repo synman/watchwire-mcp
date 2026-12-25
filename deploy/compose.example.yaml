@@ -10,6 +10,7 @@ services:
     network_mode: host
     user: "1000:1000"
     restart: unless-stopped
+    stop_grace_period: 40s  # a stop takes up to 35 s: open requests, then the poller
     logging:
       driver: json-file
       options:
