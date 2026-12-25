@@ -12,10 +12,14 @@ Entry points with no decorator have readers of their own: programs (`unlogged_ma
 registered by a call (`unlogged_registered`) and HTTP `do_*` methods (`unlogged_http_handlers`).
 A wrapper installed by a call covers entries only while the install is unconditional
 (`covered_by_install`). A helper that writes a line for its caller counts when `line_writers` names it.
+Every logger a file writes a line through has a name that a switch of the product raises
+(`loggers_out_of_reach`, with `switch_packages` for what each switch raises). A program file's
+`__name__` is `__main__`, and a script's is its bare name, so neither is such a name.
 
-No log grows for ever: `unbounded_sinks` names each place a file is appended to with no cap, and
-`bound_settings` the size cap, kept count and age settings the code names. `log_files` names every
-place a file is opened to hold log lines, capped or not.
+No log grows for ever: `unbounded_sinks` names each place a file grows with no cap, and
+`bound_settings` the size cap, kept count and age settings the code names. `log_files` names the
+places it sees a file opened to hold log lines, capped or not. Both see only the forms that the
+docstring of `log_files` allows for.
 
 The reader judges what the source spells out. It does not run it, so a call through a name it
 cannot resolve is not seen, and it does not follow a call into another file.
@@ -24,6 +28,7 @@ cannot resolve is not seen, and it does not follow a call into another file.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import re
 import subprocess
@@ -63,12 +68,26 @@ _BROWSER_METHODS = {"get", "post", "put", "patch", "delete", "head", "fetch"}
 _PLAIN_HANDLERS = {"logging.FileHandler", "logging.handlers.WatchedFileHandler"}
 _SIZE_HANDLER = "logging.handlers.RotatingFileHandler"
 _TIME_HANDLER = "logging.handlers.TimedRotatingFileHandler"
+_DOTTED_FILE_HANDLER = re.compile(r"[A-Za-z_][\w.]*\.\w*FileHandler")
 # Calls whose first argument is a path and whose second is the mode.
+_PATH_WRAPS = {"Path", "pathlib.Path", "str", "os.fspath"}
 _OPENS = {"open", "io.open", "codecs.open", "gzip.open", "bz2.open", "lzma.open", "os.fdopen"}
 _MODE = re.compile(r"[rwaxbtU+]+")
 # Calls that lock a file: a handle that only reaches these is a lock file, not a log.
 _LOCKS = {"fcntl.flock", "fcntl.lockf"}
+# The standard streams, and the calls whose `stdout=` and `stderr=` a child process writes to.
+_STREAMS = {f"sys.{s}" for s in ("stdout", "stderr", "__stdout__", "__stderr__")}
+_CHILD_CALLS = {"subprocess." + c for c in ("Popen", "run", "call", "check_call", "check_output")}
 _BOUND_NAMES = "MAX_BYTES|KEEP|MAX_DAYS"
+# What a package does to be called from outside with no `__main__` guard: it builds a server or a
+# command line app of a known library, or registers a function with one.
+_APPS = re.compile(
+    r"(?:mcp|fastmcp|fastapi|flask|starlette|typer)\.(?:[\w.]*\.)?"
+    r"(?:FastMCP|MCPServer|Server|FastAPI|Flask|Starlette|Typer)"
+)
+_REGISTERS = {"tool", "call_tool", "resource", "prompt", "command", "route"}
+_REGISTER_CALLS = {"add_tool", "add_resource", "add_prompt", "add_command"}
+_SCRIPT_KEY = re.compile(r"(?:project|tool\.poetry)\.(?:gui-)?scripts(?:\.|$)")
 # A function shorter than this many statements owes no log line of its own.
 SMALL_FUNCTION = 5
 
@@ -109,8 +128,28 @@ def python_files(root: Path, *, untracked: bool = True) -> list[str]:
     return sorted(keep)
 
 
+_KEPT_WALKS = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _walk(node: ast.AST) -> list[ast.AST]:
+    """`ast.walk(node)` as a list, in the same order. The list of a module, function or class is kept
+    on the node, since the checks walk the same ones many times. No check changes a tree it has read."""
+    if not isinstance(node, _KEPT_WALKS):
+        return list(ast.walk(node))
+    kept = node.__dict__.get("_walked")
+    if kept is None:
+        kept = node.__dict__["_walked"] = list(ast.walk(node))
+    return kept
+
+
+@functools.lru_cache(maxsize=1024)
+def _parsed(text: str, name: str) -> ast.Module:
+    """One tree for one text, since a fitted test runs a dozen checks over the same files."""
+    return ast.parse(text, filename=name)
+
+
 def _tree(root: Path, name: str) -> ast.Module:
-    return ast.parse((Path(root) / name).read_text(encoding="utf-8"), filename=name)
+    return _parsed((Path(root) / name).read_text(encoding="utf-8"), name)
 
 
 def _is_get_logger(node: ast.AST) -> bool:
@@ -124,7 +163,7 @@ def _is_get_logger(node: ast.AST) -> bool:
 def logger_names(tree: ast.Module) -> set[str]:
     """The names a module binds to a logger, at any depth."""
     names = set()
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and _is_get_logger(node.value):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             names |= {t.id for t in targets if isinstance(t, ast.Name)}
@@ -151,7 +190,7 @@ def log_calls(tree: ast.Module, line_writers: frozenset[str] = frozenset()) -> l
     """
     known = logger_names(tree) | {"logging"}
     found = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Call):
             continue
         if line_writers and _is_line_writer(node, line_writers):
@@ -167,11 +206,11 @@ def log_calls(tree: ast.Module, line_writers: frozenset[str] = frozenset()) -> l
 
 
 def _functions(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
-    return [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    return [n for n in _walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
 
 
 def _statements(fn: ast.AST) -> int:
-    return sum(isinstance(n, ast.stmt) for n in ast.walk(fn)) - 1
+    return sum(isinstance(n, ast.stmt) for n in _walk(fn)) - 1
 
 
 def _own_nodes(body: list[ast.stmt]):
@@ -196,7 +235,7 @@ def _decorator_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
 def _aliases(tree: ast.Module) -> dict[str, str]:
     """What each imported name stands for: `sp` is `subprocess`, `urlopen` is `urllib.request.urlopen`."""
     found = {}
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             found |= {a.asname: a.name for a in node.names if a.asname}
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
@@ -274,7 +313,7 @@ def prints(root: Path, files: list[str]) -> list[str]:
     for name in files:
         tree = _tree(root, name)
         aliases = _aliases(tree)
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             if getattr(node.func, "id", None) == "print":
@@ -296,7 +335,7 @@ def _suppressions(tree: ast.Module) -> list[ast.With | ast.AsyncWith]:
     aliases = _aliases(tree)
     return [
         node
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, (ast.With, ast.AsyncWith))
         and any(
             isinstance(item.context_expr, ast.Call)
@@ -312,7 +351,7 @@ def silent_excepts(root: Path, files: list[str]) -> list[str]:
     for name in files:
         tree = _tree(root, name)
         found = [node.lineno for node in _suppressions(tree)]
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if not isinstance(node, ast.ExceptHandler):
                 continue
             body = [n for n in node.body if not _is_docstring(n)]
@@ -333,7 +372,7 @@ def entry_functions(root: Path, files: list[str], entry_decorators: frozenset[st
 
 
 def _level_guard(test: ast.expr) -> bool:
-    return any(isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "isEnabledFor" for n in ast.walk(test))
+    return any(isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "isEnabledFor" for n in _walk(test))
 
 
 def _writes(body: list[ast.stmt], calls: set[int]) -> bool:
@@ -347,7 +386,7 @@ def _writes(body: list[ast.stmt], calls: set[int]) -> bool:
 
 def _statement_writes(node: ast.stmt, calls: set[int]) -> bool:
     def said(*parts) -> bool:
-        return any(id(n) in calls for part in parts if part is not None for n in ast.walk(part))
+        return any(id(n) in calls for part in parts if part is not None for n in _walk(part))
 
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return False
@@ -413,7 +452,7 @@ def writes_each_call(
     for inner in _nested_definitions(node.body):
         nested.setdefault(inner.name, []).append(inner)
     if nested:
-        named = {n.id for value in returned for n in ast.walk(value) if isinstance(n, ast.Name)} & set(nested)
+        named = {n.id for value in returned for n in _walk(value) if isinstance(n, ast.Name)} & set(nested)
         if named:
             return all(writes_each_call(d, calls, defined) for name in named for d in nested[name])
         return any(writes_each_call(d, calls, defined) for group in nested.values() for d in group)
@@ -451,20 +490,32 @@ def quiet_named(
     """The named line writers and wrappers that write no line, or are not in the project.
 
     Every definition of the name must write, since the reader cannot tell which one a call reaches.
+    A writer named with a qualifier, such as `logs.start`, is judged only by the definitions in a
+    module or a class of that name, when there is one: another class's `start` is then not its.
     A writer writes on every call that succeeds, a wrapper on every call of what it wraps.
     """
     trees = {name: _tree(root, name) for name in files}
     defined: dict[str, list] = {}
     logged: dict[int, set[int]] = {}
-    for tree in trees.values():
+    homes: dict[int, set[str]] = {}
+    for file, tree in trees.items():
         calls = {id(c) for c in log_calls(tree, writers)}
-        for node in ast.walk(tree):
+        path = Path(file)
+        module = path.parent.name if path.stem == "__init__" else path.stem
+        for node in _walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 defined.setdefault(node.name, []).append(node)
                 logged[id(node)] = calls
+                homes.setdefault(id(node), set()).add(module)
+            if isinstance(node, ast.ClassDef):
+                for inner in node.body:
+                    homes.setdefault(id(inner), set()).add(node.name)
     quiet = set()
-    for name in {w.split(".")[-1] for w in writers}:
+    for writer in writers:
+        *before, name = writer.split(".")
         found = [d for d in defined.get(name, []) if not isinstance(d, ast.ClassDef) and not _is_stub(d)]
+        named = [d for d in found if before and before[-1] in homes[id(d)]]
+        found = named or found
         if not found or not all(_writes(d.body, logged[id(d)]) for d in found):
             quiet.add(name)
     for name in wrappers:
@@ -519,7 +570,7 @@ def _reaches_a_line(tree: ast.Module, body: list[ast.stmt], calls: set[int]) -> 
     for fn in _functions(tree):
         functions.setdefault(fn.name, []).append(fn)
     made: dict[str, set[int]] = {}
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Call):
             name = getattr(node.func, "id", None)
             if isinstance(node.func, ast.Attribute) and getattr(node.func.value, "id", None) in ("self", "cls"):
@@ -545,7 +596,7 @@ def _main_guards(tree: ast.Module) -> list[ast.If]:
             isinstance(part, ast.Compare)
             and {"__name__", "__main__"}
             <= {getattr(side, "id", getattr(side, "value", None)) for side in (part.left, *part.comparators)}
-            for part in ast.walk(node.test)
+            for part in _walk(node.test)
         )
     ]
 
@@ -553,6 +604,61 @@ def _main_guards(tree: ast.Module) -> list[ast.If]:
 def main_programs(root: Path, files: list[str]) -> list[str]:
     """Every `__main__` guard. A test of a project with programs asserts this is not empty."""
     return [f"{name}:{guard.lineno} __main__" for name in files for guard in _main_guards(_tree(root, name))]
+
+
+def _manifest_scripts(root: Path) -> list[str]:
+    """The commands that `pyproject.toml`, `setup.cfg` or `setup.py` installs, from the nearest folder
+    that holds one, up to the repository's root."""
+    root = Path(root).resolve()
+    top = next((p for p in (root, *root.parents) if (p / ".git").exists()), root)
+    for folder in (p for p in (root, *root.parents) if p.is_relative_to(top)):
+        out, held = [], False
+        for name in ("pyproject.toml", "setup.cfg", "setup.py"):
+            if not (folder / name).is_file():
+                continue
+            held, section = True, ""
+            for number, line in enumerate((folder / name).read_text(encoding="utf-8").splitlines(), 1):
+                line = re.sub(r"(?:^|\s)#.*", "", line).strip()
+                if name != "pyproject.toml":
+                    script = re.search(r"\b(?:console|gui)_scripts\b|\bscripts\s*=", line)
+                elif line.startswith("["):  # a table of scripts with none in it installs nothing
+                    section, script = re.sub(r"[\s\"'\[\]]", "", line), None
+                else:
+                    key = re.sub(r"[\s\"']", "", line.partition("=")[0]) if "=" in line else ""
+                    script = key and _SCRIPT_KEY.match(f"{section}.{key}".strip("."))
+                if script:
+                    out.append(f"{name}:{number} script")
+        if held:
+            return out
+    return []
+
+
+def registered_entries(root: Path, files: list[str]) -> list[str]:
+    """Every way into the package from outside but a `__main__` guard, which `main_programs` finds.
+
+    That is a command its manifest installs, a `__main__.py`, a server or command line app of a known
+    library that it builds, and a function it registers with one, such as `@server.tool()`. A library
+    has none of them. An app built by a library that is not in `_APPS`, or by a name the reader cannot
+    resolve, is seen only by what it registers.
+    """
+    out = _manifest_scripts(root)
+    for name in files:
+        tree = _tree(root, name)
+        aliases = _aliases(tree)
+        if Path(name).name == "__main__.py":
+            out.append(f"{name}:1 __main__.py")
+        for fn in _functions(tree):
+            for decorator in fn.decorator_list:
+                node = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if isinstance(node, ast.Attribute) and node.attr in _REGISTERS:
+                    out.append(f"{name}:{fn.lineno} {fn.name}")
+        for node in _walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            added = isinstance(node.func, ast.Attribute) and node.func.attr in _REGISTER_CALLS
+            if added or _APPS.fullmatch(_dotted(node.func, aliases)):
+                out.append(f"{name}:{node.lineno} {_last_name(node.func)}")
+    return out
 
 
 def unlogged_mains(root: Path, files: list[str], *, line_writers: frozenset[str] = frozenset()) -> list[str]:
@@ -569,11 +675,108 @@ def unlogged_mains(root: Path, files: list[str], *, line_writers: frozenset[str]
     return out
 
 
+def switch_packages(root: Path, files: list[str]) -> set[str]:
+    """The logger names the product's own switches raise, as each `Switch(...)` call spells them: its
+    `package=` and every name in its `libraries=`. A module's own string constant is read too."""
+    out: set[str] = set()
+    for name in files:
+        tree = _tree(root, name)
+        constants = _string_constants(tree)
+        for node in _walk(tree):
+            if not (isinstance(node, ast.Call) and _last_name(node.func) == "Switch"):
+                continue
+            for word in node.keywords:
+                given = [word.value] if word.arg == "package" else []
+                if word.arg == "libraries" and isinstance(word.value, (ast.Tuple, ast.List)):
+                    given = list(word.value.elts)
+                out |= {text for text in (_spelled(value, None, constants) for value in given) if text}
+    return out
+
+
+def _own_name(name: str, tree: ast.Module, reach: tuple[str, ...]) -> str | None:
+    """What `__name__` is in a file: "__main__" in a program, else its dotted place, counted from the
+    folders of a reach name when they are in its path, and its bare name when they are not. None for
+    an `__init__.py` at the root, whose name is the folder's."""
+    path = Path(name)
+    if _main_guards(tree) or path.name == "__main__.py":
+        return "__main__"
+    parts = [*path.parts[:-1], *([] if path.stem == "__init__" else [path.stem])]
+    for top in (one.split(".") for one in sorted(reach)):
+        for at in range(len(parts) - len(top) + 1):
+            if parts[at : at + len(top)] == top:
+                return ".".join(parts[at:])
+    return parts[-1] if parts else None
+
+
+def _spelled(node: ast.AST, own: str | None, constants: dict[str, str]) -> str | None:
+    """The text an expression spells, with `__name__` read as `own`, or None when the source does not say."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return own if node.id == "__name__" else constants.get(node.id)
+    if isinstance(node, ast.FormattedValue):
+        plain = node.conversion == -1 and node.format_spec is None
+        return _spelled(node.value, own, constants) if plain else None
+    if isinstance(node, ast.JoinedStr):
+        pieces = [_spelled(part, own, constants) for part in node.values]
+        return None if None in pieces else "".join(pieces)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        left, right = _spelled(node.left, own, constants), _spelled(node.right, own, constants)
+        if left is None or right is None:
+            return None
+        if isinstance(node.op, ast.Add):
+            return left + right
+        return left.replace("%s", right) if left.count("%") == 1 and "%s" in left else None
+    return None
+
+
+def loggers_out_of_reach(root: Path, files: list[str], reach: tuple[str, ...]) -> list[str]:
+    """Each `getLogger` call that its file writes a line through, whose name no name in `reach` holds.
+
+    `reach` is what the product's switches raise: the package, each listed library, and the package of
+    any other program's switch (`switch_packages`). With the root at WARNING, an INFO or DEBUG line
+    through any other logger is dropped and no switch line turns it on.
+
+    A name is read as the source spells it: a string, a module's string constant, and the `+`, `%s`
+    and f-string forms of them. `__name__` is "__main__" in a program file, one with a `__main__`
+    guard or a `__main__.py`, since that is its name when run with `-m` or by its path. In any other
+    file it is the file's dotted place, which a reach name holds only when that name's folders are in
+    the file's path: a script outside the package is its bare name. No name, or None, is the root
+    logger, which no switch line raises. A logger that is only set up and never written through is
+    not reported, and neither is a name the source does not spell.
+    """
+    out = []
+    for name in files:
+        tree = _tree(root, name)
+        own, constants = _own_name(name, tree, reach), _string_constants(tree)
+        made: dict[str, list[ast.Call]] = {}
+        for node in _walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and _is_get_logger(node.value):
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    if _last_name(target):
+                        made.setdefault(_last_name(target), []).append(node.value)
+        written: set[int] = set()
+        for call in log_calls(tree):
+            written |= {id(one) for one in made.get(_last_name(getattr(call.func, "value", None)), [])}
+        for node in _walk(tree):  # `getLogger("x").info(...)`: made and written through at once
+            if isinstance(node, ast.Attribute) and node.attr in LOG_METHODS and _is_get_logger(node.value):
+                written.add(id(node.value))
+        for node in _walk(tree):
+            if not (_is_get_logger(node) and id(node) in written):
+                continue
+            given = [*node.args[:1], *(word.value for word in node.keywords if word.arg == "name")]
+            rooted = not given or (isinstance(given[0], ast.Constant) and given[0].value is None)
+            said = "" if rooted else _spelled(given[0], own, constants)
+            if said is not None and not any(said == one or said.startswith(one + ".") for one in reach):
+                out.append(f"{name}:{node.lineno}")
+    return out
+
+
 def _handler_methods(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
     """The `do_GET`, `do_POST` and like methods of every class."""
     return [
         fn
-        for cls in ast.walk(tree)
+        for cls in _walk(tree)
         if isinstance(cls, ast.ClassDef)
         for fn in cls.body
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and re.fullmatch(r"do_[A-Z]+", fn.name)
@@ -630,7 +833,7 @@ def _registrations(root: Path, files: list[str], registrars: frozenset[str], log
         return [(word, wrapped)] if word else []
 
     for name, tree in trees.items():
-        for call in ast.walk(tree):
+        for call in _walk(tree):
             if not (isinstance(call, ast.Call) and _last_name(call.func) in registrars):
                 continue
             named = [k.value for k in call.keywords if k.arg in ("fn", "func", "handler", "callback", "endpoint")]
@@ -683,7 +886,7 @@ def _unconditional_installs(tree: ast.Module, install: str, wrapper: str) -> lis
         if spelled != install and not spelled.endswith("." + install):
             continue
         args = [*call.args, *(k.value for k in call.keywords)]
-        if wrapper and not any(_last_name(n) == wrapper for arg in args for n in ast.walk(arg)):
+        if wrapper and not any(_last_name(n) == wrapper for arg in args for n in _walk(arg)):
             continue
         found.append(call)
     return found
@@ -700,7 +903,7 @@ def install_names_wrapper(
     if {wrapper, called} & wrappers:
         return True
     return any(
-        fn.name == called and any(_last_name(n) in wrappers for n in ast.walk(fn))
+        fn.name == called and any(_last_name(n) in wrappers for n in _walk(fn))
         for name in files
         for fn in _functions(_tree(root, name))
     )
@@ -728,7 +931,7 @@ def _origins(trees: dict[str, ast.Module]):
     modules: dict[str, dict] = {}
     for here, tree in trees.items():
         names[here], modules[here] = {}, {}
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if isinstance(node, ast.ImportFrom):
                 base = node.module or ""
                 for a in node.names:
@@ -882,7 +1085,7 @@ def _calls_of_line_helpers(tree: ast.Module, calls: set[int]) -> set[int]:
             if name in plain if local is None else local and all(map(writes, local)):
                 found.add(id(node))
         todo += [(child, scopes) for child in ast.iter_child_nodes(node)]
-    for made in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+    for made in (n for n in _walk(tree) if isinstance(n, ast.ClassDef)):
         own = writers([n for n in _nested_definitions(made.body) if isinstance(n, kinds)])
         inside: list[ast.AST] = list(made.body)
         while inside:
@@ -915,7 +1118,7 @@ def unlogged_handlers(root: Path, files: list[str], *, line_writers: frozenset[s
         owner = {id(n): fn.name for fn in _functions(tree) for n in _own_nodes(fn.body)}
         found = list(_suppressions(tree))
         helped = _calls_of_line_helpers(tree, calls)
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if not isinstance(node, ast.ExceptHandler):
                 continue
             inner = list(_own_nodes(node.body))
@@ -1000,9 +1203,9 @@ def _place(node: ast.expr, in_class: bool = False) -> tuple[bool, str]:
 
 def _dicts(tree: ast.Module) -> set[tuple[bool, str]]:
     """The places a module binds to a dict and to nothing else but `None`."""
-    in_class = {id(s) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for s in c.body}
+    in_class = {id(s) for c in _walk(tree) if isinstance(c, ast.ClassDef) for s in c.body}
     held, other, judged = set(), set(), set()
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             noted = getattr(node, "annotation", None)
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
@@ -1148,7 +1351,7 @@ def unlogged_outside_calls(
 
 def _assignments(tree: ast.Module):
     """(node, target, value) for every assignment."""
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 yield node, target, node.value
@@ -1172,7 +1375,7 @@ def disable_calls(root: Path, files: list[str]) -> list[str]:
 
         found = [
             node.lineno
-            for node in ast.walk(tree)
+            for node in _walk(tree)
             if isinstance(node, ast.Call) and _dotted(node.func, aliases) == "logging.disable"
         ]
         for node, target, value in _assignments(tree):
@@ -1183,6 +1386,82 @@ def disable_calls(root: Path, files: list[str]) -> list[str]:
                 found.append(node.lineno)
             elif target.attr == "disabled" and getattr(value, "value", None) and is_logger(owner):
                 found.append(node.lineno)
+        out += [f"{name}:{line}" for line in sorted(found)]
+    return out
+
+
+_ITEM_SETTERS = {"setattr", "__setattr__", "setitem", "__setitem__"}
+
+
+def _stores(target, value):
+    """(place, value) for each single place an assignment writes. The value is None where the source
+    does not pair one with that place."""
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        yield target, value
+        return
+    paired = (
+        isinstance(value, (ast.Tuple, ast.List))
+        and len(value.elts) == len(target.elts)
+        and not any(isinstance(inner, ast.Starred) for inner in (*target.elts, *value.elts))
+    )
+    for index, inner in enumerate(target.elts):
+        yield from _stores(inner, value.elts[index] if paired else None)
+
+
+def _truth(value) -> bool | None:
+    """What the source alone says of a value: True, False, or None when only a run can tell."""
+    if isinstance(value, ast.Constant):
+        return bool(value.value)
+    if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not):
+        inner = _truth(value.operand)
+        return None if inner is None else not inner
+    return None
+
+
+def _writes_of(tree: ast.Module, word: str):
+    """(line, value) for every write of the attribute or the table key `word`: an assignment, plain,
+    annotated, augmented or one of several targets, to `<x>.word` or `<x>["word"]`, a call of `setattr`,
+    `__setattr__`, `setitem` or `__setitem__` that names it, alone or after a dot, a keyword `word=` of
+    any call, and a key of a table written in the source. The value is None where none is paired.
+
+    Not seen: a `for` or `with` target, `exec`, a name built at run time, a helper of another package."""
+
+    def names(place) -> bool:
+        if isinstance(place, ast.Attribute):
+            return place.attr == word
+        return isinstance(place, ast.Subscript) and getattr(place.slice, "value", None) == word
+
+    for node, target, value in _assignments(tree):
+        for place, given in _stores(target, value):
+            if names(place):
+                yield node.lineno, given
+    for node in _walk(tree):
+        if isinstance(node, ast.AugAssign) and names(node.target):
+            yield node.lineno, None
+        elif isinstance(node, ast.Dict):
+            for key, given in zip(node.keys, node.values):
+                if getattr(key, "value", None) == word:
+                    yield key.lineno, given
+        elif isinstance(node, ast.Call):
+            for keyword in node.keywords:
+                if keyword.arg == word:
+                    yield node.lineno, keyword.value
+            if (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) not in _ITEM_SETTERS:
+                continue
+            texts = [getattr(arg, "value", None) for arg in node.args]
+            for index, text in enumerate(texts[:-1]):
+                if isinstance(text, str) and (text == word or text.endswith("." + word)):
+                    yield node.lineno, node.args[index + 1]
+
+
+def raw_report_off(root: Path, files: list[str]) -> list[str]:
+    """Every write of `raiseExceptions` that the source does not show to be true: the product's guard
+    against logging's own report of a line that no handler could write. A fit that finds one holds it
+    with the setup check. A value only a run can tell counts, since it may be false. The forms read,
+    and the ones not seen, are those of `_writes_of`."""
+    out = []
+    for name in files:
+        found = {line for line, value in _writes_of(_tree(root, name), "raiseExceptions") if _truth(value) is not True}
         out += [f"{name}:{line}" for line in sorted(found)]
     return out
 
@@ -1204,7 +1483,7 @@ def propagate_off(root: Path, files: list[str]) -> list[str]:
         ]
         found += [
             node.lineno
-            for node in ast.walk(tree)
+            for node in _walk(tree)
             if isinstance(node, ast.Call)
             and getattr(node.func, "id", None) == "setattr"
             and len(node.args) == 3
@@ -1273,7 +1552,7 @@ def _handler_calls(tree: ast.Module, name: str, aliases: dict[str, str]) -> list
             bound.setdefault(_last_name(target), []).append(value)
     constants = _string_constants(tree)
     owner = {id(n): id(fn) for fn in _functions(tree) for n in _own_nodes(fn.body)}
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    calls = [n for n in _walk(tree) if isinstance(n, ast.Call)]
     set_up = {owner.get(id(n)) for n in calls if _dotted(n.func, aliases) in SETUP_CALLS}
     first: dict = {}
     for call in calls:
@@ -1307,7 +1586,7 @@ def setups(root: Path, files: list[str]) -> list[str]:
         aliases = _aliases(tree)
         found = [
             node.lineno
-            for node in ast.walk(tree)
+            for node in _walk(tree)
             if isinstance(node, ast.Call) and _dotted(node.func, aliases) in SETUP_CALLS
         ]
         out += [f"{name}:{line}" for line in sorted(found)]
@@ -1329,14 +1608,14 @@ def _reference_switch_setups(root: Path, files: list[str]) -> set[str]:
     for name in files:
         tree = _tree(root, name)
         aliases = _aliases(tree)
-        for cls in ast.walk(tree):
+        for cls in _walk(tree):
             if not (isinstance(cls, ast.ClassDef) and cls.name == "Switch"):
                 continue
             for fn in cls.body:
                 if isinstance(fn, ast.FunctionDef) and fn.name == "start":
                     out |= {
                         f"{name}:{n.lineno}"
-                        for n in ast.walk(fn)
+                        for n in _walk(fn)
                         if isinstance(n, ast.Call) and _dotted(n.func, aliases) == "logging.basicConfig"
                     }
     return out
@@ -1383,7 +1662,7 @@ def _first_literals(trees: list[ast.Module], called: str) -> set[str]:
     found = set()
     for tree in trees:
         aliases, constants = _aliases(tree), _string_constants(tree)
-        for n in ast.walk(tree):
+        for n in _walk(tree):
             if not isinstance(n, ast.Call):
                 continue
             if called not in (_last_name(n.func), _dotted(n.func, aliases).split(".")[-1]):
@@ -1408,7 +1687,7 @@ def _looped_keys(trees: list[ast.Module], called: str) -> set[str]:
     """
     found = set()
     for tree in trees:
-        nodes = list(ast.walk(tree))
+        nodes = list(_walk(tree))
         if not any(
             isinstance(n, ast.Call) and _last_name(n.func) == called and n.args
             and not isinstance(n.args[0], ast.Constant)
@@ -1441,8 +1720,8 @@ def _built_settings(trees: list[ast.Module], names: str = "LEVEL|SWITCH") -> set
     """
     found = set()
     for tree in trees:
-        holders = [n for n in ast.walk(tree) if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
-        for node in ast.walk(tree):
+        holders = [n for n in _walk(tree) if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
+        for node in _walk(tree):
             parts = _joined(node)
             if parts is None:
                 continue
@@ -1473,7 +1752,7 @@ def level_settings(root: Path, files: list[str]) -> set[str]:
     trees = [_tree(root, name) for name in files]
     found = _built_settings(trees)
     for tree in trees:
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 found |= set(re.findall(r"\b[A-Z][A-Z0-9_]*_LOG_(?:LEVEL|SWITCH)\b", node.value))
     return found
@@ -1497,7 +1776,7 @@ def bound_settings(root: Path, files: list[str]) -> set[str]:
     trees = [_tree(root, name) for name in files]
     found = _built_settings(trees, _BOUND_NAMES)
     for tree in trees:
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
                 continue
             if re.fullmatch(rf"LOG_(?:{_BOUND_NAMES})", node.value):
@@ -1522,9 +1801,10 @@ def _no_cap(value: ast.expr | None) -> bool:
     return value is None or (isinstance(value, ast.Constant) and not value.value)
 
 
-def _appends(mode: ast.expr | None) -> bool:
+def _mode_has(mode: ast.expr | None, letters: str) -> bool:
+    """Whether a mode is spelled out and holds one of these letters."""
     text = mode.value if isinstance(mode, ast.Constant) else None
-    return isinstance(text, str) and bool(_MODE.fullmatch(text)) and "a" in text
+    return isinstance(text, str) and bool(_MODE.fullmatch(text)) and bool(set(letters) & set(text))
 
 
 def _is_append_open(node: ast.AST, aliases: dict) -> bool:
@@ -1542,13 +1822,20 @@ def _is_allowed(allowed: frozenset[str], name: str, target: ast.expr | None) -> 
 
 
 def _unbounded_call(
-    call: ast.Call, aliases: dict, plain: set, supers: dict, inherits: dict, through: ast.Call | None = None
+    call: ast.Call,
+    aliases: dict,
+    plain: set,
+    supers: dict,
+    inherits: dict,
+    through: ast.Call | None = None,
+    modes: str = "a",
 ) -> tuple[bool | None, ast.expr | None]:
     """(whether this call leaves a file with no bound, the file it writes as the source spells it).
 
     None, and not False, when the call opens no log file. False is a log file with a bound.
 
-    `through` is the `os.open` that made the descriptor an `os.fdopen` was handed.
+    `through` is the `os.open` that made the descriptor an `os.fdopen` was handed. A file that
+    `open` opens counts when its mode holds one of the letters of `modes`.
     """
     name = _dotted(call.func, aliases)
     method = isinstance(call.func, ast.Attribute)
@@ -1573,17 +1860,17 @@ def _unbounded_call(
     if name == "os.fdopen" and through is not None:
         if _opens_to_append(through, aliases):
             return None, None  # the pair is one sink, counted at the os.open
-        return _appends(_argument(call, "mode", 1)) or None, _argument(through, "path", 0)
+        return _mode_has(_argument(call, "mode", 1), modes) or None, _argument(through, "path", 0)
     if name in _OPENS:
-        return _appends(_argument(call, "mode", 1)) or None, _argument(call, "file", 0)
+        return _mode_has(_argument(call, "mode", 1), modes) or None, _argument(call, "file", 0)
     if method and call.func.attr == "open":
-        return _appends(_argument(call, "mode", 0)) or None, call.func.value
+        return _mode_has(_argument(call, "mode", 0), modes) or None, call.func.value
     return None, None
 
 
 def _opens_to_append(call: ast.Call, aliases: dict) -> bool:
     flags = _argument(call, "flags", 1)
-    return flags is not None and any(_dotted(n, aliases) == "os.O_APPEND" for n in ast.walk(flags))
+    return flags is not None and any(_dotted(n, aliases) == "os.O_APPEND" for n in _walk(flags))
 
 
 def _unbounded_entry(
@@ -1627,10 +1914,38 @@ def _class_aliases(tree: ast.Module, aliases: dict):
                     yield target.id, named
 
 
+def _foreign_file_handlers(tree: ast.Module, aliases: dict[str, str]):
+    """(class name, the library handler it is judged as) for each file handler of another package that a module names.
+
+    Only the name tells: it ends in `FileHandler`. With `Timed` in it the class is judged as the timed library
+    handler, with `Rotating` as the size one, else as a plain file. A `dictConfig` spells it in a string.
+    """
+    roots = {a.name.split(".")[0] for n in _walk(tree) if isinstance(n, ast.Import) for a in n.names if not a.asname}
+    for node in _walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            named = node.value if _DOTTED_FILE_HANDLER.fullmatch(node.value) else ""
+        elif isinstance(node, (ast.Name, ast.Attribute)):
+            named = _dotted(node, aliases)
+            base = node
+            while isinstance(base, ast.Attribute):
+                base = base.value
+            if not isinstance(base, ast.Name) or not (base.id in aliases or base.id in roots):
+                continue
+        else:
+            continue
+        made = named.split(".")[-1]
+        if "." in named and made.endswith("FileHandler") and not named.startswith("logging."):
+            timed, sized = "Timed" in made, "Rotating" in made
+            yield made, _TIME_HANDLER if timed else _SIZE_HANDLER if sized else "logging.FileHandler"
+
+
 def _sink_classes(trees: dict[str, ast.Module]) -> tuple[set[str], dict[str, dict[int, tuple]], dict[str, str]]:
     """What the project's own handler classes are, however deep the chain of its classes goes.
 
-    A module-level alias of a handler class counts as a subclass of it with no `__init__`.
+    A module-level alias of a handler class counts as a subclass of it with no `__init__`. So does a
+    file handler of another package, on the library handler its name tells. A class with `Handler` at the end
+    of its name and a base this reader does not know is a rotating handler when a call hands it
+    `maxBytes` or `backupCount`.
 
     Returns (names of the classes on a handler with no cap; for each file, the calls of a base's
     `__init__` that reach a rotating handler, as `(kind, leading arguments to drop)`; the classes on
@@ -1642,13 +1957,20 @@ def _sink_classes(trees: dict[str, ast.Module]) -> tuple[set[str], dict[str, dic
         (name, cls.name, [_dotted(b, aliases) for b in cls.bases], cls)
         for name, tree in trees.items()
         for aliases in [_aliases(tree)]
-        for cls in ast.walk(tree)
+        for cls in _walk(tree)
         if isinstance(cls, ast.ClassDef)
     ]
     classes += [
         (name, new, [named], None)
         for name, tree in trees.items()
         for new, named in _class_aliases(tree, _aliases(tree))
+    ]
+    own = {made for _, made, _, _ in classes}
+    classes += [
+        (name, made, [library], None)
+        for name, tree in trees.items()
+        for made, library in dict.fromkeys(_foreign_file_handlers(tree, _aliases(tree)))
+        if made not in own
     ]
     library = (_SIZE_HANDLER, _TIME_HANDLER)
     kinds: dict[str, set[str]] = {}
@@ -1678,13 +2000,20 @@ def _sink_classes(trees: dict[str, ast.Module]) -> tuple[set[str], dict[str, dic
         for kind in library
         if kind in held and name not in with_init
     }
+    for tree in trees.values():
+        aliases = _aliases(tree)
+        for call in (n for n in _walk(tree) if isinstance(n, ast.Call)):
+            made, caps = _dotted(call.func, aliases), {k.arg for k in call.keywords} & {"maxBytes", "backupCount"}
+            last = made.split(".")[-1]
+            if caps and last.endswith("Handler") and last not in kinds and not made.startswith("logging."):
+                inherits.setdefault(last, _SIZE_HANDLER if "maxBytes" in caps else _TIME_HANDLER)
     supers: dict[str, dict[int, tuple]] = {name: {} for name in trees}
     for name, made, bases, cls in classes:
         if cls is None:
             continue
         aliases = _aliases(trees[name])
         own = not any(b.split(".")[-1] in with_init and b not in library for b in bases)
-        for node in ast.walk(cls):
+        for node in _walk(cls):
             if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "__init__"):
                 continue
             inner = node.func.value
@@ -1762,7 +2091,7 @@ class _Scopes:
         return None
 
     def _homes(self, expr: ast.expr, at: ast.AST) -> list[tuple[str, ast.AST | None]]:
-        names = sorted({n.id for n in ast.walk(expr) if isinstance(n, ast.Name)})
+        names = sorted({n.id for n in _walk(expr) if isinstance(n, ast.Name)})
         return [(name, self._home(name, at)) for name in names]
 
     def key(self, expr: ast.expr, at: ast.AST) -> tuple:
@@ -1781,7 +2110,7 @@ def _descriptor_source(call: ast.Call, tree: ast.Module, scopes: _Scopes, aliase
     given = call.args[0]
     if isinstance(given, ast.Name):
         made = [
-            n for n in ast.walk(tree)
+            n for n in _walk(tree)
             if isinstance(n, ast.Assign) and n.lineno <= call.lineno and scopes.function(n) is scopes.function(call)
             and any(getattr(t, "id", None) == given.id for t in n.targets)
         ]  # fmt: skip
@@ -1794,34 +2123,205 @@ def _descriptor_source(call: ast.Call, tree: ast.Module, scopes: _Scopes, aliase
 def _lock_opens(tree: ast.Module, scopes: _Scopes, aliases: dict) -> set[int]:
     """The opens whose handle is only locked: a lock file, to which nothing is written."""
     bound = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.withitem):
             bound.append((node.context_expr, node.optional_vars))
         elif isinstance(node, ast.Assign) and len(node.targets) == 1:
             bound.append((node.value, node.targets[0]))
     found = set()
+    read: dict[int, tuple] = {}  # one reading of each scope, shared by every binding in it
     for call, target in bound:
         if not (isinstance(call, ast.Call) and isinstance(target, ast.Name)):
             continue
-        nodes = list(ast.walk(scopes.function(call) or tree))
-        allowed: set[int] = set()
-        locked = False
-        for node in nodes:
-            if not isinstance(node, ast.Call):
-                continue
-            if _dotted(node.func, aliases) in _LOCKS and node.args:
-                given = node.args[0]
-                if isinstance(given, ast.Call) and getattr(given.func, "attr", None) == "fileno":
-                    given = given.func.value
-                if getattr(given, "id", None) == target.id:
-                    allowed.add(id(given))
-                    locked = True
-            elif isinstance(node.func, ast.Attribute) and node.func.attr == "close":
-                allowed.add(id(node.func.value))
-        uses = [n for n in nodes if isinstance(n, ast.Name) and n.id == target.id and isinstance(n.ctx, ast.Load)]
-        if locked and all(id(n) in allowed for n in uses):
+        scope = scopes.function(call) or tree
+        if id(scope) not in read:
+            locked_by: dict[str, set[int]] = {}
+            closed: set[int] = set()
+            loads: dict[str, list[int]] = {}
+            for node in _walk(scope):
+                if isinstance(node, ast.Name):
+                    if isinstance(node.ctx, ast.Load):
+                        loads.setdefault(node.id, []).append(id(node))
+                elif not isinstance(node, ast.Call):
+                    continue
+                elif _dotted(node.func, aliases) in _LOCKS and node.args:
+                    given = node.args[0]
+                    if isinstance(given, ast.Call) and getattr(given.func, "attr", None) == "fileno":
+                        given = given.func.value
+                    if isinstance(given, ast.Name):
+                        locked_by.setdefault(given.id, set()).add(id(given))
+                elif isinstance(node.func, ast.Attribute) and node.func.attr == "close":
+                    closed.add(id(node.func.value))
+            read[id(scope)] = locked_by, closed, loads
+        locked_by, closed, loads = read[id(scope)]
+        allowed = locked_by.get(target.id)
+        if allowed and all(use in allowed or use in closed for use in loads.get(target.id, ())):
             found.add(id(call))
     return found
+
+
+def _handed_over(tree: ast.Module, aliases: dict):
+    """Each expression given to a place that keeps writing to it for as long as the program runs.
+
+    A stream handler, `basicConfig(stream=)`, `setStream`, `sys.stdout`, `sys.stderr`, and the
+    output of a child process.
+    """
+    for _, target, value in _assignments(tree):
+        # Spelled on the module: a bare `stderr` imported from `sys` is rebound here only.
+        if isinstance(target, ast.Attribute) and _dotted(target, aliases) in _STREAMS:
+            yield value
+    for call in _walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        name = _dotted(call.func, aliases)
+        if name == "logging.StreamHandler" or getattr(call.func, "attr", None) == "setStream":
+            yield _argument(call, "stream", 0)
+        elif name == "logging.basicConfig":
+            yield _argument(call, "stream", 99)
+        elif name in _CHILD_CALLS:
+            yield from (k.value for k in call.keywords if k.arg in ("stdout", "stderr"))
+
+
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_NAMING = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)
+
+
+def _named_by(node: ast.AST) -> list[str]:
+    """The names a node binds without a `Name` node of its own."""
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return [(a.asname or a.name).split(".")[0] for a in node.names]
+    if isinstance(node, ast.arg):
+        return [node.arg]
+    if isinstance(node, ast.MatchMapping):
+        return [node.rest] if node.rest else []
+    return [node.name] if isinstance(node, _NAMING) and node.name else []
+
+
+class _Bindings:
+    """What each name and `self.x` of a module is bound to, whatever form binds it.
+
+    Only an assignment to the name itself, a `with ... as` and a `class` can be followed. Every other
+    binding is kept with no value, so that it hides what was bound before it.
+    """
+
+    def __init__(self, tree: ast.Module, scopes: _Scopes):
+        self.scopes = scopes
+        self.made: dict[tuple, list] = {}  # key: (position, value, the `with` that bound it)
+        self.stars: list = []  # `from x import *` may bind any name
+        self.hidden: dict[int, set[str]] = {}  # the variables of the comprehensions around a node
+        values = {id(target): (value, None) for _, target, value in _assignments(tree)}
+        no_binding: set[int] = set()
+        for node in _walk(tree):
+            if isinstance(node, (ast.With, ast.AsyncWith)):
+                values |= {id(i.optional_vars): (i.context_expr, node) for i in node.items if i.optional_vars}
+            elif isinstance(node, ast.AnnAssign) and node.value is None:
+                no_binding.add(id(node.target))
+            elif isinstance(node, _COMPREHENSIONS):  # its variables stay inside it
+                own = [n for g in node.generators for n in _walk(g.target) if isinstance(n, ast.Name)]
+                no_binding |= {id(n) for n in own}
+                for inner in _walk(node):
+                    self.hidden.setdefault(id(inner), set()).update(n.id for n in own)
+            if isinstance(node, (ast.Name, ast.Attribute)):
+                if isinstance(node.ctx, ast.Store) and id(node) not in no_binding:
+                    self._add(self._key(node, node), node, *values.get(id(node), (None, None)))
+                continue
+            for name in _named_by(node):
+                if name == "*":
+                    self.stars.append(((node.lineno, node.col_offset), None, None))
+                else:
+                    value = node if isinstance(node, ast.ClassDef) else None
+                    self._add(self._key(ast.Name(id=name), node), node, value, None)
+
+    def _add(self, key: tuple, at: ast.AST, value: ast.AST | None, block: ast.AST | None) -> None:
+        self.made.setdefault(key, []).append(((at.lineno, at.col_offset), value, block))
+
+    def _key(self, expr: ast.expr, at: ast.AST) -> tuple:
+        """As `_Scopes.key`, but a name in a class body is the class's own, not the module's."""
+        chain = self.scopes.chain[id(at)]
+        if isinstance(expr, ast.Name) and chain and isinstance(chain[-1], ast.ClassDef):
+            return "class", id(chain[-1]), expr.id
+        return self.scopes.key(expr, at)
+
+    def _of_class(self, expr: ast.Attribute, at: ast.AST) -> list:
+        """The class-body bindings behind `self.x`, `cls.x` or `A.x`."""
+        if not isinstance(expr.value, ast.Name):
+            return []
+        owner = self.scopes._home(expr.value.id, at) if expr.value.id in ("self", "cls") else None
+        if not isinstance(owner, ast.ClassDef):
+            owner = self.value(expr.value, at)
+        return self.made.get(("class", id(owner), expr.attr), []) if isinstance(owner, ast.ClassDef) else []
+
+    def value(self, expr: ast.expr, at: ast.AST) -> ast.AST | None:
+        """What a name or `self.x` was last bound to at or above its use. None where that is not followed."""
+        if isinstance(expr, ast.Name) and expr.id in self.hidden.get(id(at), ()):
+            return None
+        made = self.made.get(self._key(expr, at)) or self.made.get(self.scopes.key(expr, at), [])
+        if isinstance(expr, ast.Name):
+            made = made + self.stars
+        elif not made:
+            made = self._of_class(expr, at)
+        if not made:
+            return None
+        above = [b for b in made if b[0] < (at.lineno, at.col_offset)]
+        _, value, block = max(above or made, key=lambda b: b[0])
+        if block is not None and not block.lineno <= at.lineno <= block.end_lineno:
+            return None  # the file is closed when its `with` block ends
+        return value
+
+
+def _is_no_file(target: ast.expr | None, aliases: dict) -> bool:
+    """Whether what is opened is no file that grows: a device, or a descriptor that is open already."""
+    if isinstance(target, ast.JoinedStr):
+        target = target.values[0] if target.values else None
+    if isinstance(target, ast.Constant):
+        value = target.value
+        device = isinstance(value, str) and value.startswith("/dev/") and not value.startswith("/dev/shm/")
+        return type(value) is int or device
+    if isinstance(target, ast.Call):
+        name = _dotted(target.func, aliases)
+        if name in _PATH_WRAPS and target.args:
+            return _is_no_file(target.args[0], aliases)
+        return name == "os.dup" or getattr(target.func, "attr", None) == "fileno"
+    return target is not None and _dotted(target, aliases) in ("os.devnull", "os.path.devnull")
+
+
+def _pipe_ends(tree: ast.Module, scopes: _Scopes, aliases: dict) -> set[tuple]:
+    """(function, name) of each name that an unpacking of `os.pipe()` binds."""
+    found = set()
+    for node in _walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            if _dotted(node.value.func, aliases) == "os.pipe":
+                names = [n for t in node.targets for n in _walk(t) if isinstance(n, ast.Name)]
+                found |= {(id(scopes.function(node)), n.id) for n in names}
+    return found
+
+
+def _write_opens(tree: ast.Module, scopes: _Scopes, aliases: dict):
+    """(call, target) for each file opened to write, not to append, and then handed over.
+
+    The open stands in the handover, or is what `_Bindings.value` reads for the name there. Left out
+    are a device, a descriptor that `_is_no_file` reads as open already, an end of an `os.pipe()`,
+    and an `os.fdopen` whose descriptor is not followed to its `os.open`: this reader cannot say
+    that such a descriptor is a file.
+    """
+    bindings = _Bindings(tree, scopes)
+    pipe_ends = _pipe_ends(tree, scopes, aliases)
+    for given in _handed_over(tree, aliases):
+        if isinstance(given, (ast.Name, ast.Attribute)):
+            given = bindings.value(given, given)
+        if not isinstance(given, ast.Call):
+            continue
+        through = _descriptor_source(given, tree, scopes, aliases)
+        if through is None and _dotted(given.func, aliases) == "os.fdopen":
+            continue
+        found, target = _unbounded_call(given, aliases, set(), {}, {}, through, modes="wx")
+        if not found:
+            continue
+        opened = [target, _argument(given, "filename", 99)]
+        opened += [bindings.value(t, t) for t in opened if isinstance(t, ast.Name)]
+        piped = isinstance(target, ast.Name) and (id(scopes.function(given)), target.id) in pipe_ends
+        if not piped and not any(_is_no_file(t, aliases) for t in opened):
+            yield given, target
 
 
 def _opened(
@@ -1834,7 +2334,7 @@ def _opened(
     """
     plain, supers, inherits = classes
     locks = _lock_opens(tree, scopes, aliases)
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Call):
             if _last_name(node.func) in skip or id(node) in locks:
                 continue
@@ -1846,23 +2346,65 @@ def _opened(
             continue
         if found is not None:
             yield node, found, target
+    # A write mode empties the file at start only: held open, it grows like one opened to append.
+    for node, target in _write_opens(tree, scopes, aliases):
+        yield node, True, target
 
 
 def log_files(root: Path, files: list[str], allowed: frozenset[str] = frozenset()) -> list[str]:
     """Every place this reader sees a file opened to hold log lines, capped or not, as `path:line target`.
 
     These are a file handler, plain or rotating, a class of the project built on one or a
-    module-level alias of one, the same as a `dictConfig` entry, `basicConfig(filename=)`,
+    module-level alias of one, a class of another package whose name ends in `FileHandler`, a
+    `...Handler` that a call hands `maxBytes` or `backupCount`, the same as a `dictConfig` entry,
+    `basicConfig(filename=)`,
     `logging.config.fileConfig`, whose target is `?`, and a file opened to append. A file that is
     opened to append and only locked is not one. A target the source does not spell is `?`.
 
-    It does not see a mode held in a variable, a handler from another package such as loguru, a
-    `getattr` or `functools.partial` spelling, or a shell redirect. So an empty list says only that
+    A file opened with a `w` or `x` mode is one too when it is handed to `logging.StreamHandler`,
+    `basicConfig(stream=)`, `setStream`, `sys.stdout`, `sys.stderr`, `sys.__stdout__`,
+    `sys.__stderr__`, or the `stdout=` or `stderr=` of `subprocess.Popen`, `run`, `call`,
+    `check_call` or `check_output`. It is reported at the open. The open stands in that place
+    itself, or an assignment or a `with` binds it to a name or `self.x` that is handed over. A stream
+    of `sys` must be spelled on the module: assigning a `stderr` imported from `sys` is not counted.
+
+    A name is read in the function or module that binds it; in a class body, in the class and then
+    the module. `self.x`, `cls.x` and `A.x` are read from what is assigned to that spelling, else from
+    the body of that class. The binding that counts is the last one at or above the use, by its place
+    in the file and not by the path the program takes. A name used above all its bindings takes the
+    last of them. A name that `with` bound is read only on the lines of that block. Where the binding
+    that counts is of another form, such as a `for`, an unpacking, an import or a parameter, nothing
+    is seen.
+
+    In these two modes these are not counted, since the open makes no file that grows: `os.devnull`
+    or `os.path.devnull`, a path literal or f-string that starts with `/dev/` and not with
+    `/dev/shm/`, a descriptor given as an integer, `os.dup(...)` or a `.fileno()` call, each spelled
+    in the open, in a `Path(...)`, `str(...)` or `os.fspath(...)` there, or in a name read as above.
+    Nor is a name that an unpacking of `os.pipe()` binds in the same function. An `os.fdopen` is
+    counted only when its descriptor is an `os.open` written in the call or assigned to that name
+    in the same function. An append to any of them is still counted as before.
+
+    That rule misses a real log behind a descriptor: `os.fdopen(os.dup(fd), 'w')` and
+    `open(f.fileno(), 'w')` over a log file, and an `os.fdopen` of a descriptor that a parameter,
+    `self.x` or another function holds. And it counts a descriptor that is no file when `open`
+    takes it by a name it cannot read, such as a parameter: that open goes in the allowance.
+
+    It does not see a mode held in a variable, a handler of another package that neither its name nor its caps tell, such as loguru's, a
+    `getattr`, `__import__` or `functools.partial` spelling, or a shell redirect. Nor does it see a `w` or `x`
+    file whose stream reaches the handover another way: passed as a function argument, returned
+    from a helper, copied from name to name, wrapped in another object, picked by a conditional or
+    `or`, unpacked from a tuple, bound by a walrus or a `for`, bound in another module, inherited
+    from a base class, or bound by a `with` and used outside its block, as by a function called from
+    inside it. Nor a module name that a comprehension in the same function, or a `match` pattern in
+    a function, also binds. Nor a stream given to `redirect_stdout` or `redirect_stderr`, to a
+    subclass of `StreamHandler`, as `stream` of a `dictConfig` entry, to a child of `asyncio` or
+    `os`, to `Popen` by position, in a `**` mapping to any of these, as `print(file=)`, to
+    `faulthandler.enable`, or as a bare `os.open` descriptor; nor a file of `tempfile`. So an empty list says only that
     none of the forms above is there. An empty `unbounded_sinks` says less, since a capped handler
     passes it.
 
     `allowed` holds `"path target"` for a file that is not a log, spelled as for `unbounded_sinks`.
-    It covers only a file opened to append, never a handler or a logging setup.
+    It covers only a file that `open` or `os.open` opens, never a handler or a logging setup.
     """
     trees = {name: _tree(root, name) for name in files}
     classes = _sink_classes(trees)
@@ -1886,14 +2428,20 @@ def unbounded_sinks(
     allowed: frozenset[str] = frozenset(),
     capped_by_call: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Every place a file grows with no bound, as `path:line`.
+    """Every place this reader sees a file that grows with no bound, as `path:line`.
 
     These are a `FileHandler` or `WatchedFileHandler`, or a class of the project built on one; a
     size-rotating handler with no `maxBytes` or no `backupCount`; a timed one with no `backupCount`;
     a class of the project built on either with no `__init__` of its own, built without them; a
-    module-level alias of any of these; the same as a `dictConfig` entry; `basicConfig(filename=)`;
-    `logging.config.fileConfig`; and a file opened to append. A file that is opened to append and
-    only locked is not one. What it does not see is listed at `log_files`.
+    module-level alias of any of these; a class of another package whose name ends in `FileHandler`,
+    judged as the library handler its name tells; a `...Handler` of another make that is handed
+    `maxBytes` or `backupCount` and lacks a cap; the same as a `dictConfig` entry; `basicConfig(filename=)`;
+    `logging.config.fileConfig`; a file opened to append, whatever its target; and a file opened
+    with a `w` or `x` mode and handed to a stream handler, `basicConfig(stream=)`, `setStream`, a
+    standard stream of `sys` or a child process's `stdout=` or `stderr=`, since that mode empties it
+    at start only. A file that is opened to append and only locked is not one. The forms handed
+    over, the `w` and `x` targets that are not counted and what is not seen are listed at
+    `log_files`.
 
     `bounded_by` names the project's own helpers, functions or classes, that cap a file. A sink
     passes when it stands inside one, is a call of one, or calls one with the same file, written the
@@ -1911,7 +2459,7 @@ def unbounded_sinks(
     for name, tree in trees.items():
         aliases = _aliases(tree)
         scopes = _Scopes(tree)
-        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+        calls = [n for n in _walk(tree) if isinstance(n, ast.Call)]
         capped = {
             scopes.key(a, c)
             for c in calls
@@ -1922,7 +2470,7 @@ def unbounded_sinks(
         by_call = {target for helper, target in paired if helper in called}
         inside = [
             (n.lineno, n.end_lineno)
-            for n in ast.walk(tree)
+            for n in _walk(tree)
             if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in helpers
         ]
         lines = set()
@@ -1945,7 +2493,7 @@ def set_level_calls(root: Path, files: list[str]) -> list[str]:
     """Every `.setLevel(` call: the only way a running process changes what it writes."""
     out = []
     for name in files:
-        for node in ast.walk(_tree(root, name)):
+        for node in _walk(_tree(root, name)):
             if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "setLevel":
                 out.append(f"{name}:{node.lineno}")
     return out
@@ -1972,7 +2520,7 @@ def coverage(
             if _statements(fn) < SMALL_FUNCTION:
                 continue
             total += 1
-            if _decorator_names(fn) & logged_decorators or any(id(n) in calls for n in ast.walk(fn)):
+            if _decorator_names(fn) & logged_decorators or any(id(n) in calls for n in _walk(fn)):
                 logged += 1
             else:
                 missing.append(f"{name}:{fn.lineno} {fn.name}")

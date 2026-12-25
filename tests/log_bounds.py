@@ -530,13 +530,16 @@ def _compose(text: str) -> list[Bounds]:
         logs = logs if isinstance(logs, dict) else {}
         options = logs.get("options") if isinstance(logs.get("options"), dict) else {}
         held = {key: value for key, value in options.items() if isinstance(value, str)}
-        json_file = logs.get("driver") == "json-file"
+        driver = logs.get("driver")
+        capped = driver in ("json-file", "local")
+        # `json-file` compresses only when told to; `local` compresses unless told not to
+        compress = held.get("compress", "true" if driver == "local" else "").lower() == "true"
         found.append(_bounds(
             [name],
-            _positive(held.get("max-size")) if json_file else None,
-            _positive(held.get("max-file")) if json_file else None,
-            "none, by driver" if json_file else None,
-            json_file and held.get("compress", "").lower() == "true",
+            _positive(held.get("max-size")) if capped else None,
+            _positive(held.get("max-file")) if capped else None,
+            "none, by driver" if capped else None,
+            capped and compress,
         ))  # fmt: skip
     return found
 
@@ -548,8 +551,10 @@ def config_bounds(text: str, kind: str) -> list[Bounds]:
     """What a shipped rotation config bounds: `kind` is logrotate, newsyslog, journald or compose.
 
     One result per stanza, line or service, each with the paths it covers and what is `missing` of
-    size, count, age and compress. A `json-file` compose block has no age by design, so its age reads
-    `none, by driver` and is no miss. A service with no such block misses all four. A config that
+    size, count, age and compress. A `json-file` or `local` compose block has no age by design, so its
+    age reads `none, by driver` and is no miss. Both must spell `max-size` and `max-file`. `json-file`
+    must spell `compress: "true"`; `local` compresses unless it spells `compress: "false"`. A service
+    with neither driver misses all four. A config that
     holds nothing to read raises: it bounds nothing.
     """
     found = _PARSERS[kind](text)
