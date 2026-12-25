@@ -506,9 +506,14 @@ def test_the_next_line_lands_in_the_new_file(tmp_path, small_bounds):
 # the stream's file whole, and the check reads red.
 STREAM_JOBS = {
     "deploy/watchwire-mcp.service": "deploy/watchwire-logrotate.service",
+    "outside/outside-check.plist.example": "outside/outside-check-rotate.plist.example",
     "pusher/watchwire-push.plist.example": "pusher/watchwire-push-rotate.plist.example",
     "pusher/watchwire-push.service.example": "pusher/watchwire-push-rotate.service.example",
 }
+
+
+def test_every_job_file_that_sends_a_stream_to_a_file_is_checked():
+    assert sorted({found.where.split(":")[0] for found in _redirects()}) == sorted(STREAM_JOBS)
 
 
 @pytest.mark.parametrize("job", sorted(STREAM_JOBS))
