@@ -21,9 +21,8 @@ CSWAP = "/fake/bin/cswap"
 NOW = 1000.0
 NOW_DATE = datetime.datetime(2026, 12, 24, tzinfo=datetime.timezone.utc).timestamp()
 LIST = ("list", "--json")
-THRESHOLD = ("config", "get", "autoswitch.threshold")
-WEEKLY = ("config", "get", "autoswitch.weeklyThreshold")
-MODEL = ("config", "get", "autoswitch.model")
+CONFIG = ("config", "list", "--json")
+THRESHOLD, WEEKLY, MODEL = "autoswitch.threshold", "autoswitch.weeklyThreshold", "autoswitch.model"
 SPENT = {"fiveHour": {"pct": 99.0}}
 SEVEN_FALSE = {"fiveHour": {"pct": 10.0},
                "sevenDay": {"pct": 59.0, "willLastToReset": False, "projectedExhaustionAt": "2026-12-26T11:25:36Z"}}
@@ -73,10 +72,16 @@ def acct(number, *, usage=None, age=24.4, status="ok", login=None, disabled=None
     return row
 
 
-def cswap(*accounts, active=1, threshold="90", weekly="(none)", model="(none)", list_reply=None):
-    return FakeCswap({LIST: list_reply or (0, listing(*accounts, active=active)),
-                      THRESHOLD: (0, threshold + "\n"), WEEKLY: (0, weekly + "\n"),
-                      MODEL: (0, model + "\n")})
+def config(values, schema=1):
+    """`cswap config list --json` for {key: value}, with a setting no probe reads beside them."""
+    rows = [{"key": key, "value": value, "isSet": value is not None} for key, value in values.items()]
+    return json.dumps({"schemaVersion": schema, "path": "/fake/settings.json",
+                       "settings": [{"key": "ui.theme", "value": "auto", "isSet": False}, *rows]})
+
+
+def cswap(*accounts, active=1, threshold=90.0, weekly=None, model=None, list_reply=None):
+    settings = config({THRESHOLD: threshold, WEEKLY: weekly, MODEL: model})
+    return FakeCswap({LIST: list_reply or (0, listing(*accounts, active=active)), CONFIG: (0, settings)})
 
 
 def probe(capsys, fake, *argv, now=NOW):
@@ -191,7 +196,7 @@ def test_ready_does_not_ask_which_account_is_active(capsys):
     ((acct(1, usage=seven(60.0)),), {"weekly": "70"}, 0),
     ((acct(1, usage=seven(60.0)),), {"threshold": "50"}, 1),
     ((acct(1, usage=seven(40.0)),), {"threshold": "50"}, 0),
-    ((acct(1, usage=scoped_usage(99.0)),), {"model": "(none)"}, 0),
+    ((acct(1, usage=scoped_usage(99.0)),), {"model": None}, 0),
     ((acct(1, usage=scoped_usage(99.0)),), {"model": "all"}, 1),
     ((acct(1, usage=scoped_usage(99.0)),), {"model": "fable"}, 1),
     ((acct(1, usage=scoped_usage(99.0, "Fable")),), {"model": "other"}, 0),
@@ -237,8 +242,11 @@ def test_line_option_outranks_an_account_own_line(capsys):
 
 
 def failing(fake, *settings):
-    for setting in settings:
-        fake.replies[setting] = (1, "")
+    """The same switcher, whose settings answer leaves these out."""
+    code, out = fake.replies[CONFIG]
+    answer = json.loads(out)
+    answer["settings"] = [row for row in answer["settings"] if row["key"] not in settings]
+    fake.replies[CONFIG] = (code, json.dumps(answer))
     return fake
 
 
@@ -250,7 +258,34 @@ def failing(fake, *settings):
 def test_a_setting_that_cannot_be_read_fails_only_a_run_that_needs_it(capsys, setting, options, code):
     got, out = probe(capsys, failing(cswap(acct(1)), setting), "capacity", *options)
     assert got == code
-    assert code == 0 or out.startswith(f"read failed: the {'.'.join(setting[2:])} setting")
+    assert code == 0 or out.startswith(f"read failed: the {setting} setting could not be read")
+
+
+@pytest.mark.parametrize("reply", [
+    (1, ""), subprocess.TimeoutExpired("cswap", 1), OSError("gone"), (0, "garbage"), (0, "[]"), (0, "{}"),
+    (0, config({THRESHOLD: 90.0, WEEKLY: None, MODEL: None}, schema=2)),
+    (0, json.dumps({"schemaVersion": 1, "settings": 5})), (0, json.dumps({"schemaVersion": 1, "settings": [5]})),
+    (0, json.dumps({"schemaVersion": 1, "settings": [{"key": THRESHOLD}]})),
+    (0, json.dumps({"schemaVersion": 1, "settings": [{"key": [], "value": 1}]})),
+], ids=["exit-1", "timed-out", "did-not-run", "not-json", "a-list", "empty", "another-schema", "rows-not-a-list",
+        "row-not-an-object", "row-with-no-value", "key-not-text"])
+def test_settings_that_cannot_be_read_fail_only_the_runs_that_need_one(capsys, reply):
+    fake = cswap(acct(1))
+    fake.replies[CONFIG] = reply
+    assert probe(capsys, fake, "capacity") == (2, "read failed: the autoswitch.threshold setting could not be read\n")
+    code, out = probe(capsys, fake, "capacity", "--failed-read-ok")
+    assert code == 3 and out.endswith("; not judged\n")
+    assert probe(capsys, fake, "capacity", "--line", "90", "--weekly-line", "90", "--models", "all")[0] == 0
+    assert probe(capsys, fake, "healthy", "7", now=NOW_DATE)[0] == 0
+
+
+def test_each_setting_reaches_the_rule_it_names(capsys):
+    assert probe(capsys, cswap(acct(1, usage=seven(60.0)), threshold=50.0), "capacity")[0] == 1
+    assert probe(capsys, cswap(acct(1, usage=seven(60.0)), weekly=50.0), "capacity")[0] == 1
+    assert probe(capsys, cswap(acct(1, usage={"fiveHour": {"pct": 60.0}}), weekly=50.0), "capacity")[0] == 0
+    assert probe(capsys, cswap(acct(1, usage=scoped_usage(95.0)), model="Opus,Fable"), "capacity")[0] == 1
+    assert probe(capsys, cswap(acct(1, usage=scoped_usage(95.0))), "capacity")[0] == 0
+    assert probe(capsys, cswap(acct(1, usage=scoped_usage(95.0, name=""))), "capacity")[0] == 0
 
 
 @pytest.mark.parametrize("argv", [["on-account", "1"], ["healthy", "7"], ["will-last"]])
@@ -280,10 +315,10 @@ def three(**kwargs):
     return cswap(acct(1), acct(2, usage=SPENT), acct(3), **kwargs)
 
 
-def test_a_whole_cycle_of_probes_starts_cswap_four_times(capsys, tmp_path):
+def test_a_whole_cycle_of_probes_starts_cswap_twice(capsys, tmp_path):
     fake = three()
     _, codes = cycle(capsys, fake, tmp_path)
-    assert [tuple(argv[1:]) for argv, _ in fake.calls] == [LIST, THRESHOLD, WEEKLY, MODEL]
+    assert [tuple(argv[1:]) for argv, _ in fake.calls] == [LIST, CONFIG]
     assert codes == [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0]
 
 
@@ -291,11 +326,11 @@ def test_the_next_cycle_reads_cswap_again_once_the_reading_is_old(capsys, tmp_pa
     fake = three()
     cycle(capsys, fake, tmp_path, now=NOW_DATE)
     cycle(capsys, fake, tmp_path, now=NOW_DATE + 45)
-    assert len(fake.calls) == 4
+    assert len(fake.calls) == 2
     cycle(capsys, fake, tmp_path, now=NOW_DATE + 46)
-    assert len(fake.calls) == 8
+    assert len(fake.calls) == 4
     cycle(capsys, fake, tmp_path, now=NOW_DATE + 40)
-    assert len(fake.calls) == 12, "a reading stamped in the future is not trusted"
+    assert len(fake.calls) == 6, "a reading stamped in the future is not trusted"
 
 
 def test_a_failed_reading_costs_one_start_and_fails_every_probe_of_the_cycle(capsys, tmp_path):
@@ -305,13 +340,13 @@ def test_a_failed_reading_costs_one_start_and_fails_every_probe_of_the_cycle(cap
     assert codes == [2] * len(CYCLE)
     fake.replies[LIST] = (0, listing(acct(1), acct(2), acct(3)))
     _, codes = cycle(capsys, fake, tmp_path, now=NOW_DATE + 46)
-    assert len(fake.calls) == 5 and 2 not in codes
+    assert len(fake.calls) == 3 and 2 not in codes
 
 
 def test_cache_age_zero_reads_cswap_on_every_run_and_writes_no_file(capsys, tmp_path):
     fake = three()
     cache, _ = cycle(capsys, fake, tmp_path, age="0")
-    assert len(fake.calls) == 4 * len(CYCLE)
+    assert len(fake.calls) == 2 * len(CYCLE)
     assert not cache.parent.exists()
 
 
@@ -328,7 +363,7 @@ def test_the_cache_file_is_private_and_holds_no_name(capsys, tmp_path):
 
 
 WHOLE = {"at": NOW_DATE, "source": ap._source(CSWAP), "active": 1, "accounts": [acct(1)],
-         "settings": {"threshold": "90", "weekly": "(none)", "model": "(none)"}}
+         "settings": {"threshold": "90.0", "weekly": "", "model": ""}}
 BROKEN = {"not-json": "garbage", "a-list": [], "at-not-a-number": dict(WHOLE, at=True),
           "failed-not-text": {"at": NOW_DATE, "source": ap._source(CSWAP), "failed": 7},
           "account-not-an-object": dict(WHOLE, accounts=[1]),
@@ -359,7 +394,7 @@ def test_a_cache_file_that_is_not_a_whole_reading_is_read_again(capsys, tmp_path
     cache.write_text(value if isinstance(value, str) else json.dumps(value))
     fake = three()
     cycle(capsys, fake, tmp_path)
-    assert len(fake.calls) == 4
+    assert len(fake.calls) == 2
 
 
 def test_a_cached_reading_ages_while_it_waits(capsys, tmp_path):
@@ -370,7 +405,7 @@ def test_a_cached_reading_ages_while_it_waits(capsys, tmp_path):
     assert run(NOW + 10) == 0
     assert run(NOW + 11) == 2
     assert "usage is not fresh" in capsys.readouterr().out
-    assert len(fake.calls) == 4
+    assert len(fake.calls) == 2
 
 
 def test_a_cache_that_cannot_be_written_is_a_failed_read(capsys, tmp_path):
@@ -382,11 +417,11 @@ def test_a_cache_that_cannot_be_written_is_a_failed_read(capsys, tmp_path):
 
 
 def test_every_cswap_call_of_one_reading_shares_the_budget(capsys, monkeypatch):
-    ticks = iter([100.0, 100.0, 103.0, 106.0, 120.0])
+    ticks = iter([100.0, 103.0, 120.0])
     monkeypatch.setattr(ap.time, "monotonic", lambda: next(ticks))
     fake = three()
     probe(capsys, fake, "capacity")
-    assert [kwargs["timeout"] for _, kwargs in fake.calls] == [8.0, 5.0, 2.0, 0.1]
+    assert [kwargs["timeout"] for _, kwargs in fake.calls] == [5.0, 0.1]
     assert ap.BUDGET == 8
 
 
@@ -411,7 +446,7 @@ FAKE_CSWAP = """#!/bin/sh
 echo "$*" >> "{log}"
 case "$1" in
   list) sleep 0.4; cat "{answer}" ;;
-  *) echo "(none)" ;;
+  *) cat "{settings}" ;;
 esac
 """
 
@@ -422,8 +457,10 @@ def test_probes_running_at_once_share_one_reading(tmp_path):
     The test holds the lock itself while the six start, so all of them are waiting for it when it is let go:
     the overlap does not rest on how fast six interpreters start."""
     log, answer, fake = tmp_path / "starts.log", tmp_path / "answer.json", tmp_path / "cswap"
+    settings = tmp_path / "settings.json"
+    settings.write_text(config({THRESHOLD: 90.0, WEEKLY: None, MODEL: None}))
     answer.write_text(listing(acct(1), acct(2, usage=SPENT), acct(3)))
-    fake.write_text(FAKE_CSWAP.format(log=log, answer=answer))
+    fake.write_text(FAKE_CSWAP.format(log=log, answer=answer, settings=settings))
     fake.chmod(0o700)
     cache = tmp_path / "c" / "accounts.json"
     cache.parent.mkdir(mode=0o700)
@@ -447,9 +484,7 @@ def test_probes_running_at_once_share_one_reading(tmp_path):
                 proc.wait()
             proc.stdout.close()
     assert codes == [0, 1, 0, 0, 0, 0]
-    assert sorted(log.read_text().splitlines()) == sorted([
-        "config get autoswitch.model", "config get autoswitch.threshold", "config get autoswitch.weeklyThreshold",
-        "list --json"])
+    assert sorted(log.read_text().splitlines()) == ["config list --json", "list --json"]
 
 
 def test_a_usage_error_makes_no_cache_folder(capsys, tmp_path):
@@ -677,9 +712,9 @@ def test_the_default_cache_age_is_45_seconds(capsys, tmp_path):
     fake, cache = three(), tmp_path / "accounts.json"
     cached(capsys, fake, cache, "capacity", now=NOW)
     cached(capsys, fake, cache, "capacity", now=NOW + 45)
-    assert len(fake.calls) == 4
+    assert len(fake.calls) == 2
     cached(capsys, fake, cache, "capacity", now=NOW + 46)
-    assert len(fake.calls) == 8
+    assert len(fake.calls) == 4
 
 
 def test_every_probe_shares_one_default_cache_file_under_the_home_folder(capsys, tmp_path, monkeypatch):
@@ -688,7 +723,7 @@ def test_every_probe_shares_one_default_cache_file_under_the_home_folder(capsys,
     for argv in (["capacity"], ["on-account", "1"], ["ready", "3"]):
         assert ap.main(["--cswap", CSWAP, *argv], run=fake, now=lambda: NOW) == 0
     capsys.readouterr()
-    assert len(fake.calls) == 4
+    assert len(fake.calls) == 2
     folder = tmp_path / ".cache" / "watchwire-push"
     assert sorted(path.name for path in folder.iterdir()) == ["accounts.json", "accounts.json.lock"]
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
@@ -727,9 +762,9 @@ def test_a_reading_is_kept_for_the_switcher_that_made_it(capsys, tmp_path):
     assert cached(capsys, fake, cache, "capacity", program=wrong) == (2, "read failed: cswap did not run\n")
     assert cached(capsys, fake, cache, "capacity")[0] == 0, "another switcher's failure was served"
     assert cached(capsys, fake, cache, "on-account", "1")[0] == 0
-    assert [argv[0] for argv, _ in fake.calls] == [wrong] + [CSWAP] * 4
+    assert [argv[0] for argv, _ in fake.calls] == [wrong] + [CSWAP] * 2
     assert cached(capsys, fake, cache, "capacity", program=wrong)[0] == 2, "another switcher's reading was served"
-    assert len(fake.calls) == 6
+    assert len(fake.calls) == 4
 
 
 class Clock:
@@ -761,7 +796,7 @@ def test_the_wait_for_the_lock_is_inside_the_one_budget(capsys, tmp_path, monkey
     monkeypatch.setattr(ap.time, "monotonic", Clock(100.0, 103.0, 106.0, 107.0))
     fake = three()
     assert cached(capsys, fake, tmp_path / "accounts.json", "capacity")[0] == 0
-    assert [kwargs["timeout"] for _, kwargs in fake.calls] == [1.0, 1.0, 1.0, 1.0]
+    assert [kwargs["timeout"] for _, kwargs in fake.calls] == [1.0, 1.0]
 
 
 def test_a_lock_that_stays_held_past_the_budget_is_a_missing_reading_and_starts_no_cswap(capsys, tmp_path,

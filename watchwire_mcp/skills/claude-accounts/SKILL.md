@@ -42,7 +42,7 @@ Pick only the wakes you will act on. A node that leaves its main account at the 
 
 The script is `pusher/probes/account_probes.py`. It needs Python 3.10 or newer and the `cswap` command. Each run prints one reason line. That line names accounts by number only.
 
-Every account probe on a node shares one reading. The first run of a cycle makes it: one "cswap list --json" and three "cswap config get", inside 8 seconds in all. It keeps the reading, without names, in a small private file. Runs in the next 45 seconds read that file and start no `cswap`. So ten probes cost the switcher four starts a minute, not forty. A failed reading is kept the same way: one bad read fails every probe of that cycle and costs one start.
+Every account probe on a node shares one reading. The first run of a cycle makes it: one "cswap list --json" and one "cswap config list --json", inside 8 seconds in all. It keeps the reading, without names, in a small private file. Runs in the next 45 seconds read that file and start no `cswap`. So ten probes cost the switcher two starts a minute, not twenty. A failed reading is kept the same way: one bad read fails every probe of that cycle and costs one start.
 
 - on-account N: healthy while account N is the active one.
 - `ready` N: healthy while account N is enabled, has fresh usage and is ready, whichever account is active. A disabled account reads unhealthy, and its reason line says it is disabled.

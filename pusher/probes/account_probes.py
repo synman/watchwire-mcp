@@ -22,8 +22,8 @@ An account the switcher holds out of rotation (its row says "disabled") is never
 the per-model scoped rows that count against the weekly line, comma separated, or "all"; it defaults to the
 autoswitch.model setting. --max-age defaults to 1800 seconds.
 
-Every probe on a node shares one reading. The first run makes it, one `cswap list --json` and three
-`cswap config get`, inside 8 seconds in all, and keeps it without names in a mode 600 file at --cache (default
+Every probe on a node shares one reading. The first run makes it, one `cswap list --json` and one
+`cswap config list --json`, inside 8 seconds in all, and keeps it without names in a mode 600 file at --cache (default
 ~/.cache/watchwire-push/accounts.json). Runs in the next --cache-age seconds (default 45) read that file and
 start no cswap. A failed reading is kept the same way, so one bad read costs one attempt, not one per probe.
 --cache-age 0 reads cswap on every run and writes no file. A reading is kept for the switcher that made it, so
@@ -163,18 +163,24 @@ def _active(data):
     raise NoReading("read failed: activeAccountNumber is not a number")
 
 
+def _settings(run, cswap, deadline):
+    """Each setting's text, empty when it is not set, or None for one that could not be read. One call answers
+    all three: a start of cswap takes over a second on a loaded machine, and three more of them did not fit."""
+    try:
+        data = json.loads(_run(run, [cswap, "config", "list", "--json"], deadline))
+        values = {row["key"]: row["value"] for row in data["settings"]} if data["schemaVersion"] == 1 else {}
+    except (NoReading, ValueError, KeyError, TypeError):
+        values = {}
+    return {name: None if key not in values else "" if values[key] is None else str(values[key])
+            for name, key in SETTINGS.items()}
+
+
 def _read(run, cswap, deadline):
-    """One fresh reading: the active number, each account without its names, and each setting's text, or None
-    for a setting whose read failed. Every cswap call ends by the one deadline."""
+    """One fresh reading: the active number, each account without its names, and the settings. Both cswap calls
+    end by the one deadline."""
     data = _list(run, cswap, deadline)
-    reading = {"active": _active(data), "settings": {},
-               "accounts": [{key: account[key] for key in KEPT if key in account} for account in data["accounts"]]}
-    for name, key in SETTINGS.items():
-        try:
-            reading["settings"][name] = _run(run, [cswap, "config", "get", key], deadline)
-        except NoReading:
-            reading["settings"][name] = None
-    return reading
+    return {"active": _active(data), "settings": _settings(run, cswap, deadline),
+            "accounts": [{key: account[key] for key in KEPT if key in account} for account in data["accounts"]]}
 
 
 def _source(cswap):
@@ -301,9 +307,6 @@ def _config_number(text):
 
 
 def _model_set(text):
-    text = text.strip()
-    if text in ("", "(none)"):
-        return frozenset()
     return frozenset(item.strip().casefold() for item in text.split(",") if item.strip())
 
 
@@ -322,7 +325,7 @@ def _lines(settings, given):
         weekly = given["weekly_line"]
     else:
         text = _setting(settings, "weekly")
-        weekly = None if text in ("", "(none)") else _config_number(text)
+        weekly = _config_number(text) if text else None
     models = _model_set(given["models"] if "models" in given else _setting(settings, "model"))
     return given.get("line"), default, weekly, models
 
