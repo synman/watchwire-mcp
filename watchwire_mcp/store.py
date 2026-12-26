@@ -37,6 +37,8 @@ STATE_SQL = {
 }
 EVENT_CAP = 200
 SUMMARY_CAP = 300
+WAL_TRIES = 100
+WAL_PAUSE_S = 0.05
 
 
 log = logging.getLogger(__name__)
@@ -77,6 +79,21 @@ def _watch(row):
     }
 
 
+def _use_wal(conn):
+    """Switch the store to WAL, trying again while another first open holds it.
+
+    SQLite answers this one statement "database is locked" at once: the connection's timeout does not cover it."""
+    for tries_left in reversed(range(WAL_TRIES)):
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error) or not tries_left:
+                raise
+            log.debug("store held by another open at the WAL switch, tries left: %d", tries_left)
+            time.sleep(WAL_PAUSE_S)
+
+
 class Store:
     def __init__(self, path):
         self.path = path
@@ -89,7 +106,7 @@ class Store:
                 if column not in held:
                     c.execute("ALTER TABLE watches ADD COLUMN %s %s" % (column, kind))
                     log.info("store column added: watches.%s", column)
-            c.execute("PRAGMA journal_mode=WAL")
+            _use_wal(c)
 
     @contextlib.contextmanager
     def _conn(self):

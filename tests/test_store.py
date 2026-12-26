@@ -383,3 +383,51 @@ def test_older_code_can_still_write_to_a_store_with_the_column(tmp_path):
     with sqlite3.connect(path) as conn:
         conn.execute(OLD_INSERT, ("rolled-back",))
     assert store.get("rolled-back")["instructions"] is None
+
+
+def _held_store(tmp_path):
+    """A store out of WAL, and a connection that holds its write lock, as a second first open does."""
+    path = str(tmp_path / "w.db")
+    Store(path)
+    other = sqlite3.connect(path, isolation_level=None)
+    assert other.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    other.execute("BEGIN IMMEDIATE")
+    return path, other
+
+
+def test_a_first_open_tries_wal_again_while_another_open_holds_the_store(tmp_path, monkeypatch):
+    path, other = _held_store(tmp_path)
+    pauses = []
+
+    def let_go_on_the_third(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 3:
+            other.execute("ROLLBACK")
+
+    monkeypatch.setattr(store_module.time, "sleep", let_go_on_the_third)
+    with closing(other):
+        Store(path)
+        assert pauses == [store_module.WAL_PAUSE_S] * 3
+    with closing(sqlite3.connect(path)) as fresh:
+        assert fresh.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_a_store_that_stays_locked_is_refused_after_the_last_try(tmp_path, monkeypatch):
+    path, other = _held_store(tmp_path)
+    pauses = []
+    monkeypatch.setattr(store_module.time, "sleep", pauses.append)
+    with closing(other), pytest.raises(sqlite3.OperationalError, match="locked"):
+        Store(path)
+    assert len(pauses) == store_module.WAL_TRIES - 1
+
+
+def test_another_fault_at_the_wal_switch_is_raised_at_once(monkeypatch):
+    class Broken:
+        def execute(self, sql):
+            raise sqlite3.OperationalError("disk I/O error")
+
+    pauses = []
+    monkeypatch.setattr(store_module.time, "sleep", pauses.append)
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        store_module._use_wal(Broken())
+    assert pauses == []
