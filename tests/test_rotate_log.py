@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 
+import log_checks
 import pytest
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,7 +40,7 @@ def logdir(tmp_path):
 
 def run_cli(*args, env=None):
     """The script as a subprocess under python -I, the way a timer runs it."""
-    full = dict(os.environ)
+    full = log_checks.Env(os.environ)
     for name in SETTING_NAMES:
         full.pop(name, None)
     full.update(env or {})

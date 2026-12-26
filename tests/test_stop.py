@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 
+import log_checks
 import pytest
 
 from watchwire_mcp import server
@@ -40,7 +41,7 @@ def free_port():
 @pytest.fixture
 def live(tmp_path):
     port = free_port()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("WATCHWIRE_")}
+    env = log_checks.Env((k, v) for k, v in os.environ.items() if not k.startswith("WATCHWIRE_"))
     env.update(HOME=str(tmp_path), WATCHWIRE_HOSTS="node-a,node-b", WATCHWIRE_SENDER="watchwire-relay@node-b",
                WATCHWIRE_OWNER="ops@node-a", WATCHWIRE_DB=str(tmp_path / "watch.db"), WATCHWIRE_PORT=str(port),
                WATCHWIRE_ADMIN_TOKEN=TOKEN)

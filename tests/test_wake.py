@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 
+import log_checks
 import pytest
 
 from watchwire_mcp import wake, config
@@ -210,7 +211,7 @@ def test_default_writer_sends_via_services_dir(tmp_path):
         "        json.dump({'to': to, 'body': body, 'kwargs': kwargs}, f)\n"
         "    return {'status': 'written'}\n" % str(record)
     )
-    env = dict(os.environ, WATCHWIRE_WHISPER_SERVICES=str(services))
+    env = log_checks.Env(os.environ, WATCHWIRE_WHISPER_SERVICES=str(services))
     code = (
         "import sys; sys.path.insert(0, %r); from watchwire_mcp import wake; "
         "print(wake.send(%r, 'wake body'))"
@@ -229,7 +230,7 @@ def test_default_writer_sends_via_services_dir(tmp_path):
 def test_missing_node_whisper_returns_false(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
-    env = dict(os.environ, WATCHWIRE_WHISPER_SERVICES=str(empty))
+    env = log_checks.Env(os.environ, WATCHWIRE_WHISPER_SERVICES=str(empty))
     code = (
         "import sys; sys.path.insert(0, %r); from watchwire_mcp import wake; "
         "print(wake.send(%r, 'wake body'))"

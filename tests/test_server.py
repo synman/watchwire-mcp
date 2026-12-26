@@ -14,6 +14,7 @@ import types
 import urllib.error
 from contextlib import closing, suppress
 
+import log_checks
 import pytest
 import uvicorn
 from mcp import ClientSession
@@ -1508,7 +1509,7 @@ def test_main_github_subprocess_env_lacks_all_three_secrets(tmp_path, monkeypatc
     env_seen = []
 
     def fake_run(argv, **kw):
-        env_seen.append(dict(os.environ))
+        env_seen.append(log_checks.Env(os.environ))
         return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
 
     monkeypatch.setattr(github, "subprocess", types.SimpleNamespace(run=fake_run))

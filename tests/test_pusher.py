@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 
+import log_checks
 import pytest
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1006,7 +1007,7 @@ def test_a_config_error_reaches_the_real_stderr_of_the_program(tmp_path):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     run = subprocess.run([sys.executable, os.path.join(root, "pusher", "watch_push.py"), "--config", config_path,
                           "--once", "--dry-run"], capture_output=True, text=True, timeout=60,
-                         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+                         env=log_checks.Env(os.environ, PYTHONDONTWRITEBYTECODE="1"))
     assert run.returncode == 2, run.stderr
     assert "INFO watch_push pid=" in run.stderr and " start version=" in run.stderr, run.stderr
     assert "ERROR watch_push pid=" in run.stderr and "config error: --dry-run needs --checks FILE" in run.stderr, run.stderr
@@ -1557,7 +1558,7 @@ def test_the_pusher_reads_the_size_of_its_own_log(tmp_path):
         os.lseek(fd, 0, os.SEEK_END)
         subprocess.run([sys.executable, os.path.join(APP, "pusher", "watch_push.py"), "--config",
                         str(tmp_path / "config.json"), "--once"], stderr=fd, timeout=60,
-                       env={**os.environ, "WATCHWIRE_ADMIN_TOKEN": "x" * 40}, check=False)
+                       env=log_checks.Env(os.environ, WATCHWIRE_ADMIN_TOKEN="x" * 40), check=False)
         os.lseek(fd, watch_push.LOG_OVER, os.SEEK_SET)
         assert b"log not rotated: this log is " in os.read(fd, 65536)
     finally:

@@ -1,5 +1,6 @@
 """The public host is configuration: WATCHWIRE_PUBLIC_HOST feeds the allowed Host headers when no explicit list is set."""
 
+import ast
 import builtins
 import importlib
 import logging
@@ -137,6 +138,40 @@ def test_no_tracked_file_holds_a_private_name():
             text = name + "\n" + fh.read()
         for number, pattern in enumerate(banned, 1):
             assert not pattern.search(text), "%s matches line %d of the private names file" % (name, number)
+
+
+def plain_environments(source):
+    """The lines that copy the whole environment into a plain dict. log_checks.Env is the type that prints no value."""
+    def whole(node):
+        return ast.unparse(node) in ("os.environ", "os.environ.items()")
+
+    tree, kept = ast.parse(source), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "Env":
+            kept.update(id(argument) for argument in node.args)
+    return sorted(node.lineno for node in ast.walk(tree) if id(node) not in kept and (
+        isinstance(node, ast.Call) and (ast.unparse(node.func) == "os.environ.copy" or (
+            ast.unparse(node.func) == "dict" and any(map(whole, node.args + [word.value for word in node.keywords]))))
+        or isinstance(node, ast.Dict) and any(key is None and whole(value) for key, value in zip(node.keys, node.values))
+        or isinstance(node, ast.DictComp) and any(whole(part.iter) for part in node.generators)))
+
+
+def test_no_test_holds_the_environment_in_a_plain_dict():
+    """pytest prints the arguments of a failed call, so a plain copy of the environment would print its keys' values."""
+    folder = os.path.dirname(os.path.abspath(__file__))
+    names = [name for name in sorted(os.listdir(folder)) if name.endswith(".py") and name != "log_checks.py"]  # the kit's own
+    assert "test_wake.py" in names and len(names) > 40
+    for name in names:
+        with open(os.path.join(folder, name), encoding="utf-8") as fh:
+            assert plain_environments(fh.read()) == [], name
+
+
+@pytest.mark.parametrize("line", [
+    "a = dict(os.environ)", "a = dict(os.environ, B='1')", "a = dict(**os.environ)", "a = dict(os.environ.items())",
+    "a = os.environ.copy()", "a = {**os.environ, 'B': '1'}", "a = {k: v for k, v in os.environ.items() if k}"])
+def test_each_way_to_copy_the_environment_is_seen(line):
+    assert plain_environments(line) == [1]
+    assert plain_environments("a = log_checks.Env(os.environ, B='1')\nb = Env({**os.environ})\nmock.patch.dict(os.environ)") == []
 
 
 def test_sender_env_row(reload_config):
