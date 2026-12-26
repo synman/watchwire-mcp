@@ -104,36 +104,30 @@ def test_an_early_answer_waits_for_the_body_and_leaves_a_read_connection_open(po
             assert answer.startswith(b"HTTP/1.1 404 ") and b"connection: close" not in answer.lower(), answer
 
 
-@pytest.mark.parametrize("path, size, calls, status", [
-    ("/no-such-path", 60, 100, 404), ("/no-such-path", 64 * 1024, 40, 404), ("/no-such-path", CAP, 20, 404),
-    ("/mcp", CAP + 64 * 1024, 20, 413), ("/mcp", 4 * 1024 * 1024 + 1, 20, 413)])
-def test_no_early_answer_is_lost_to_a_reset(port, path, size, calls, status):
-    """One new connection per call. With a close at once, up to 42 in 100 were lost at 1 MiB."""
-    got = []
-    for _ in range(calls):
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        try:
-            conn.request("POST", path, body=b" " * size, headers={"Host": "127.0.0.1:8791"})
-            got.append(conn.getresponse().status)
-        finally:
-            conn.close()
-    assert got == [status] * calls
+def status_of(port, path, size, **headers):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("POST", path, body=b" " * size, headers={"Host": "127.0.0.1:8791", **headers})
+        return conn.getresponse().status
+    finally:
+        conn.close()
 
 
-def test_no_answer_to_a_good_bearer_over_the_sdks_own_4_mib_is_lost(port):
+@pytest.mark.parametrize("path, size, status", [
+    ("/no-such-path", 60, 404), ("/no-such-path", 64 * 1024, 404), ("/no-such-path", CAP, 404),
+    ("/mcp", CAP + 64 * 1024, 413), ("/mcp", 4 * 1024 * 1024 + 1, 413)])
+def test_an_early_answer_carries_its_status_at_every_size(port, path, size, status):
+    """One call a row, for the status alone. That no such answer is lost to a reset is held, with no race, by
+    `test_an_early_answer_waits_for_the_body_and_leaves_a_read_connection_open`."""
+    assert status_of(port, path, size) == status
+
+
+def test_a_good_bearers_body_over_the_sdks_own_4_mib_gets_its_answer(port):
     """The gate lets this body through. The SDK refuses it unread, so the outermost layer drops all of it."""
-    got = []
-    for _ in range(20):
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        try:
-            conn.request("POST", "/mcp", body=b" " * (4 * 1024 * 1024 + 1), headers={
-                "Host": "127.0.0.1:8791", "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream", **BEARER})
-            got.append(conn.getresponse().status)
-        finally:
-            conn.close()
+    got = status_of(port, "/mcp", 4 * 1024 * 1024 + 1, **{
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream", **BEARER})
     # mcp 1.27.0 has no size limit of its own: it reads this body and finds no JSON.
-    assert got == [413 if sdk.SDK_MAJOR == 2 else 400] * 20
+    assert got == (413 if sdk.SDK_MAJOR == 2 else 400)
 
 
 def drive(headers, messages, answer_headers=(), app_reads=0):

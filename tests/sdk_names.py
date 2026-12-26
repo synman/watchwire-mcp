@@ -88,7 +88,9 @@ async def open_http(url, headers):
         return
     import httpx2
 
-    async with client(url, http_client=httpx2.AsyncClient(headers=headers)) as (read, write):
+    # The SDK's own client limits. httpx2 alone gives 5 s to each read, which a loaded host can pass.
+    limits = httpx2.Timeout(30, read=300)
+    async with client(url, http_client=httpx2.AsyncClient(headers=headers, timeout=limits)) as (read, write):
         yield read, write, None
 
 
