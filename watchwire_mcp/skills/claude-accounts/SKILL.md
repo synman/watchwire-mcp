@@ -103,7 +103,7 @@ Give return-on-time 5 minutes or more. The engine rests between switches, and a 
 
 ## When a wake arrives
 
-A probe check wakes with "Process CHECK down on NODE", and later "Process CHECK up again on NODE". A word in capitals, such as CHECK or NODE, stands for a value. Run the argv by hand before anything else. Exit 2 means the read failed: fix the read, not the accounts.
+A probe check wakes with "Process CHECK down on NODE", and later "Process CHECK up again on NODE". "Check CHECK could not be read on NODE" means the probe gave no reading for 5 cycles: fix the read. A word in capitals, such as CHECK or NODE, stands for a value. Run the argv by hand before anything else. Exit 2 means the read failed: fix the read, not the accounts.
 
 - on-account down: the node is on another account. That is normal while the main one is full.
 - return-on-time down: the main account has room and the node is not on it. Read the reason line, then the engine's log. Tell the operator what you read. Do not switch.

@@ -1563,3 +1563,46 @@ def test_the_pusher_reads_the_size_of_its_own_log(tmp_path):
         assert b"log not rotated: this log is " in os.read(fd, 65536)
     finally:
         os.close(fd)
+
+
+# What the push says about a false that no read stands behind.
+
+def sent_unread():
+    """The unread names of each push so far, None where the push named none."""
+    return [client.calls[0][1].get("unread") for client in FakeClient.instances]
+
+
+def test_the_push_names_a_check_unread_from_the_cycle_it_reads_false():
+    cycles(state_with(PROC), [run_hangs] * 6 + [PS_UP])
+    assert sent_unread() == [None] * 4 + [["engine"]] * 2 + [None]
+
+
+def test_a_read_that_misses_after_unread_cycles_is_a_real_false():
+    reports = cycles(state_with(PROC), [run_hangs] * 5 + [PS_GONE])
+    assert reports[-1] == {"engine": False}
+    assert sent_unread()[-2:] == [["engine"], None]
+
+
+def test_a_check_found_down_is_not_named_unread_for_a_few_unread_cycles():
+    reports = cycles(state_with(PROC), [PS_GONE, PS_GONE] + [run_hangs] * 4)
+    assert reports[-1] == {"engine": False}
+    assert sent_unread() == [None] * 6
+
+
+def test_the_push_names_a_check_that_raised_until_a_read_ends_it(monkeypatch):
+    outcomes = [ValueError("x"), None, watch_push.HELD, False]
+
+    def run_one(check, **kwargs):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(watch_push, "run_check", run_one)
+    assert cycles(state_with(PROC), [None] * 4) == [{"engine": False}] * 4
+    assert sent_unread() == [["engine"]] * 3 + [None]
+
+
+def test_the_push_names_a_check_this_pusher_cannot_run():
+    cycles(state_with({"name": "newer"}, PROC), [PS_UP])
+    assert sent_unread() == [["newer"]]

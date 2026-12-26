@@ -407,13 +407,15 @@ def allow_direct_mcp_host(url):
         os.environ[key] = ",".join(hosts)
 
 
-def push(node, url, report, client_factory=None):
-    """The service's answer on success, None on any failure."""
+def push(node, url, report, client_factory=None, unread=()):
+    """The service's answer on success, None on any failure. unread: the names in report that are false only
+    because this pusher could not read or run them; sent when there are any."""
     allow_direct_mcp_host(url)
     factory = client_factory or Client
     try:
         client = factory(url)
-        return client.call("watch_report", {"node": node, "report": report, "confirmed": True})
+        extra = {"unread": sorted(unread)} if unread else {}
+        return client.call("watch_report", {"node": node, "report": report, **extra, "confirmed": True})
     except Exception as exc:
         log.warning("push failed: %s", type(exc).__name__)
         return None
@@ -536,19 +538,22 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
     settled = state.setdefault("settled", set())
     unread = state.setdefault("unread", {})
     report = {}
+    not_read = set()  # reported false with no read behind it
     results = run_checks([check for check in checks if "kind" in check], run=run, now=now, self_pid=self_pid,
                          baselines=baselines, probes=config.get("probes", {}))
     for check in checks:
         name = check["name"]
         if "kind" not in check:
             report[name] = False
+            not_read.add(name)
             continue
         ok = results[name]
         if ok is RAISED:
-            # Down at once, and down like any other check from here: only a read that passes brings it back.
+            # Down at once, as a check that has used up its unread cycles: only a read that passes brings it back.
             fails[name] = config["bad_checks"]
-            unread.pop(name, None)
+            unread[name] = config.get("unread_checks", UNREAD_CHECKS)
             report[name] = False
+            not_read.add(name)
             continue
         # Debounce holds a failing check at its healthy value. A log_match, json_above or json_value is
         # healthy at False, so holding it at True would report a match that is not there; it is reported as read.
@@ -558,12 +563,14 @@ def run_cycle(config, state, run=None, now=None, self_pid=None, client_factory=N
         if ok is None or ok is HELD:
             verdict = hold_unread(fails, unread, name, config["bad_checks"],
                                   config.get("unread_checks", UNREAD_CHECKS), settled, counted=ok is None)
+            if verdict is False and unread.get(name, 0) >= config.get("unread_checks", UNREAD_CHECKS):
+                not_read.add(name)
         else:
             unread.pop(name, None)
             verdict = debounce(fails, name, ok, config["bad_checks"], settled=settled)
         if verdict is not None:
             report[name] = verdict
-    answer = push(config["node"], config["url"], report, client_factory=client_factory)
+    answer = push(config["node"], config["url"], report, client_factory=client_factory, unread=not_read)
     pushed = answer is not None
     true_count = sum(1 for value in report.values() if value)
     log.info("cycle node=%s checks=%d true=%d false=%d pushed=%s", config["node"], len(report),

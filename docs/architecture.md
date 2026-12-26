@@ -46,7 +46,7 @@ Start smaller. The [quick start](../README.md#quick-start) runs the service, a p
 | A failed send is tried again | the cursor is saved only after the wake is accepted, so the next poll finds the change again | `poller.py` `step` |
 | One stuck read does not stop the rest | a round waits at most 10 seconds, and the slow read goes on in the background | `tests/test_poller.py::test_a_slow_read_never_holds_up_another_owner` |
 | One blip is not an outage | a check reads down only after 2 failures in a row | `pusher/watch_push.py` `debounce` |
-| A read that failed is not a miss | a `tmux_session`, `process` or `probe` check the pusher could not read keeps its last value, and reads down only after 5 unread cycles in a row. A `heartbeat_file` that cannot be read is a miss | `pusher/watch_push.py` `hold_unread` |
+| A read that failed is not a miss | a `tmux_session`, `process` or `probe` check the pusher could not read keeps its last value, and reads down only after 5 unread cycles in a row. Its wake says it could not be read, not that it is down. A `heartbeat_file` that cannot be read is a miss | `pusher/watch_push.py` `hold_unread` |
 | A dead pusher is noticed | a report older than 300 seconds wakes the owner, if one was ever fresh | `adapters/process.py` `diff` |
 | A rate limit is respected | a 429 stops that watch, tells its owner, and is never retried | `engine.py` `_failure` |
 | A restart wakes nobody by itself | cursors are in SQLite | `store.py` |

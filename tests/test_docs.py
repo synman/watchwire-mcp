@@ -45,6 +45,8 @@ TROUBLESHOOTING_ERRORS = [
 WAKE_FORMATS = [
     "Process %s down on %s",
     "Process %s up again on %s",
+    "Check %s could not be read on %s, it may be up or down",
+    "Check %s reads true again on %s",
     "Node %s report stale: no report within %s s, pusher or node is down",
     "Node %s reporting again",
     "Check %s matched on %s",

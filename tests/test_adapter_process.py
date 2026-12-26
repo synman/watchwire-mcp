@@ -264,3 +264,83 @@ def test_advance_carries_a_pending_up_name_from_old():
 def test_advance_does_not_carry_a_name_that_reports_now():
     assert a.advance(state(False, down=["L"], kinds=MIXED_KINDS), state(False, up=["L"], kinds=MIXED_KINDS)) == state(
         False, up=["L"], kinds=MIXED_KINDS)
+
+
+# unread: a check the pusher could not read. It is down in the cursor, and no line says it is down.
+
+def unread_state(names, down=(), up=(), kinds=MIXED_KINDS):
+    return dict(state(False, down=sorted(set(down) | set(names)), up=up, kinds=kinds), unread=sorted(names))
+
+
+NOT_READ = "Check %s could not be read on node-a, it may be up or down"
+READS_AGAIN = "Check %s reads true again on node-a"
+
+
+def test_an_unread_value_is_down_and_named_unread():
+    assert snap(fresh({"nginx": a.UNREAD, "java": False})) == dict(
+        state(False, down=["java", "nginx"]), unread=["nginx"])
+
+
+@pytest.mark.parametrize("kind", a.FALSE_IS_HEALTHY)
+def test_an_unread_check_that_is_healthy_at_false_is_plain_down(kind):
+    check = {"name": "q", "kind": kind, "path": "~/x", "regex": "x", "key": "k", "value": 1, "select": "k", "op": "above"}
+    got = snap(fresh({"q": a.UNREAD}), {"node": NODE, "checks": [check]})
+    assert got["down"] == ["q"] and "unread" not in got
+
+
+@pytest.mark.parametrize("name", ["P", "C"])
+@pytest.mark.parametrize("old", [state(False, kinds=MIXED_KINDS), state(False, up=["P", "C"], kinds=MIXED_KINDS)],
+                         ids=["pending", "up"])
+def test_a_check_that_goes_unread_is_never_called_down_or_changed(old, name):
+    new = unread_state([name])
+    assert a.diff(old, new) == [NOT_READ % name]
+    assert a.reading_only(old, new) is True
+
+
+def test_a_check_that_stays_unread_gives_no_second_line():
+    assert a.diff(unread_state(["P"]), unread_state(["P"])) == []
+    assert a.reading_only(unread_state(["P"]), unread_state(["P"])) is False
+
+
+@pytest.mark.parametrize("name, line", [("P", "Process P down on node-a"), ("C", "Check C changed on node-a")])
+def test_a_read_that_finds_an_unread_check_false_says_so(name, line):
+    old, new = unread_state([name]), state(False, down=[name], kinds=MIXED_KINDS)
+    assert a.diff(old, new) == [line]
+    assert a.reading_only(old, new) is False
+
+
+@pytest.mark.parametrize("name", ["P", "C"])
+def test_an_unread_check_that_reads_true_says_so_and_is_not_called_up_again(name):
+    old, new = unread_state([name]), state(False, up=[name], kinds=MIXED_KINDS)
+    assert a.diff(old, new) == [READS_AGAIN % name]
+    assert a.reading_only(old, new) is True
+
+
+def test_a_check_known_to_be_down_wakes_nobody_twice_for_unread_cycles():
+    down = state(False, down=["P"], kinds=MIXED_KINDS)
+    assert a.diff(down, unread_state(["P"])) == []
+    held = a.advance(down, unread_state(["P"]))
+    assert held == down
+    assert a.diff(held, down) == []
+    assert a.diff(held, state(False, up=["P"], kinds=MIXED_KINDS)) == ["Process P up again on node-a"]
+
+
+def test_advance_keeps_unread_while_the_name_is_pending_and_drops_it_on_a_read():
+    old = unread_state(["P"])
+    assert a.advance(old, state(False, kinds=MIXED_KINDS)) == old
+    assert a.advance(old, unread_state(["P"])) == old
+    down = state(False, down=["P"], kinds=MIXED_KINDS)
+    assert a.advance(old, down) == down
+
+
+def test_reading_lines_come_before_what_a_read_found_and_a_mix_is_not_reading_only():
+    old = state(False, up=["P", "C"], kinds=MIXED_KINDS)
+    new = unread_state(["C"], down=["P"])
+    assert a.diff(old, new) == [NOT_READ % "C", "Process P down on node-a"]
+    assert a.reading_only(old, new) is False
+
+
+def test_reading_only_covers_the_stale_lines():
+    stale, ok = state(True, kinds=MIXED_KINDS), state(False, up=["P"], kinds=MIXED_KINDS)
+    assert a.reading_only(ok, stale) is True and a.reading_only(stale, ok) is True
+    assert a.reading_only(stale, stale) is False and a.reading_only(ok, ok) is False

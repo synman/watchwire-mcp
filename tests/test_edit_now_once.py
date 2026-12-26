@@ -210,6 +210,18 @@ def test_a_once_smoke_pack_watch_ends_when_the_pack_breaks_or_heals(store, monke
     assert store.get("s1")["closed"] is True
 
 
+def test_a_check_that_cannot_be_read_does_not_end_a_once_watch(store, monkeypatch):
+    store.add("p1", "process", {"node": "node-a", "checks": []}, OWNER, now=T0, once=True)
+    step = rounds(store, monkeypatch, node(), dict(node(down=["job"]), unread=["job"]), node(down=["job"]),
+                  source=process)
+    assert step() == []
+    body, = step()
+    assert "Check job could not be read on node-a" in body and "Process job down" not in body
+    assert store.get("p1")["closed"] is False
+    body, = step()
+    assert "Process job down on node-a" in body and "CLOSED p1" in body
+
+
 def test_a_tool_that_breaks_and_reads_again_does_not_end_a_once_watch(store, monkeypatch):
     def seen(holds, failing=False):
         return {"ref": "metrics-mcp/get_count", "pred": "above 5", "closed": False, "failing": failing,

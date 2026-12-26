@@ -52,7 +52,7 @@ Each check has a `name` and a `kind`, plus the fields below. A name is 1 to 64 l
 - `probe`, field `probe`: names a probe in the node's pusher config. Exit 1 shows false. Exit 2 means the probe could not read its state, and the check is unread. Exit 3 means not judged: the last value is held with no limit. On a down wake, run the probe by hand first.
 - `json_above`, fields `path`, `key` and `value`, optional `where`: true while a key in the newest usable JSON file is above `value`. `where` takes 1 to 5 pairs.
 - `json_value`, fields `path`, `select` and `op`, optional `value`: true while one value picked from a JSON file is `above`, `below`, `equals` or `differs` from `value`, or is `present` or `absent`.
-- Unread, for `tmux_session`, `process` and `probe`: a check that could not be read keeps its last value. It shows false only after 5 unread cycles in a row, and then stays false until a read passes. A busy node that cannot list its processes for a minute wakes nobody.
+- Unread, for `tmux_session`, `process` and `probe`: a check that could not be read keeps its last value. It shows false only after 5 unread cycles in a row, and then stays false until a read passes. A busy node that cannot list its processes for a minute wakes nobody. The wake is then "Check CHECK could not be read on NODE, it may be up or down": do not treat it as down, look by hand. It never ends a `once` watch. A node whose pusher runs in a container may never read `process` or `tmux_session`, or see only the container's own processes. Use `heartbeat_file` there.
 
 Trap: `json_above` never wakes for a value it cannot read. A missing file, key, null or non-number reads false, like a value under the limit. Where the path is one plain file, add a `heartbeat_file` check on it to catch a file that stops being written. A wildcard path, or one under test-timings, cannot take one.
 
@@ -110,7 +110,7 @@ Every wake starts with the line "Watchwire wake (relay, read-only). Handle each 
 Process lines:
 
 - "Process CHECK down on NODE": the check failed its runs in a row. Investigate.
-- "Process CHECK up again on NODE": a down check reads true again.
+- "Process CHECK up again on NODE" or "Check CHECK reads true again on NODE": a down or unread check reads true again.
 - "Node NODE report stale": no report arrived within `stale_after`. The pusher or node is down.
 - "Node NODE reporting again": a fresh report came after a stale one.
 - "Check CHECK matched on NODE": a `log_match` check became true.

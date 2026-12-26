@@ -686,7 +686,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.5.9"
+    assert sdk_names.server_version(mcp) == "0.5.10"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -790,6 +790,19 @@ def test_watch_report_stores_the_report(store, mcp):
     result = tool(mcp, "watch_report")("node-a", {"nginx": True}, confirmed=True)
     assert result["stored"]["processes"] == 1
     assert store.get_report("node-a")["report"] == {"nginx": True}
+
+
+def test_watch_report_stores_the_unread_names_apart_from_the_down_ones(store, mcp):
+    report = tool(mcp, "watch_report")
+    report("node-a", {"nginx": True, "java": False, "job": False}, unread=["job"], confirmed=True)
+    assert store.get_report("node-a")["report"] == {"nginx": True, "java": False, "job": "unread"}
+
+
+@pytest.mark.parametrize("name", ["nginx", "other"])
+def test_watch_report_refuses_an_unread_name_that_is_not_false_in_the_report(store, mcp, name):
+    with pytest.raises(ValueError, match=exact("unread name must be false in report: %s" % name)):
+        tool(mcp, "watch_report")("node-a", {"nginx": True}, unread=[name], confirmed=True)
+    assert store.get_report("node-a") is None
 
 
 def test_watch_report_refusals(store, mcp):

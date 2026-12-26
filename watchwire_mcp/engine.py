@@ -125,9 +125,10 @@ def _poll_one(wid, w, get_call, now, last, fails):
     if events or newly_closed or (advance and cursor != old):
         payload = {"cursor": cursor, "closed": bool(snap.get("closed"))}
         # Only a true-or-false mark tells of the reading. A smoke pack's "failing" is its list of failing urls.
-        if len(events) == 1 and any(isinstance(snap.get(k), bool) and snap[k] != bool(old.get(k))
-                                    for k in ("failing", "stale")):
-            payload["health"] = True  # the one line says the reading broke or came back, not that the target moved
+        reading_only = getattr(adapter, "reading_only", None)
+        if reading_only(old, snap) if reading_only else len(events) == 1 and any(
+                isinstance(snap.get(k), bool) and snap[k] != bool(old.get(k)) for k in ("failing", "stale")):
+            payload["health"] = True  # the lines say the reading broke or came back, not that the target moved
         cursors.append(_cursor_line(wid, payload))
     return lines, cursors
 

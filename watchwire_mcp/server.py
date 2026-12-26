@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import nullcontext
 
 from watchwire_mcp import availability, config, reading, sdk
-from watchwire_mcp.adapters import servicenow, timer
+from watchwire_mcp.adapters import process, servicenow, timer
 from watchwire_mcp.checks import MAX_CHECKS, definition, validate_checks
 from watchwire_mcp.store import SOURCES, Store, expiry
 
@@ -1074,6 +1074,7 @@ def build_server(store):
     def watch_report(
         node: Annotated[str, Field(description="Node name: " + config.hosts_text())],
         report: Annotated[dict, Field(description="Object of process name to true (up) or false (down); at most 128 entries")],
+        unread: Annotated[list[str] | None, Field(description="Names in report that are false only because the pusher could not read or run them. Their wake says so in place of down.")] = None,
         confirmed: Annotated[bool, Field(description="False returns a preview; True stores the report")] = False,
     ) -> dict:
         """Store a node's process report, replacing its previous one.
@@ -1098,6 +1099,9 @@ def build_server(store):
                 raise ValueError("process name is invalid: %s" % name)
             if type(up) is not bool:
                 raise ValueError("process value must be a bool: %s" % name)
+        for name in unread or ():
+            if report.get(name) is not False:
+                raise ValueError("unread name must be false in report: %s" % name)
         if not confirmed:
             return {
                 "confirmation_required": True,
@@ -1105,7 +1109,7 @@ def build_server(store):
                 "consequence": "Replaces this node's stored report; process watches read it.",
                 "target": {"node": node, "processes": len(report)},
             }
-        received = store.put_report(node, report)
+        received = store.put_report(node, {**report, **dict.fromkeys(unread or (), process.UNREAD)})
         return {"stored": {"node": node, "processes": len(report), "received": received},
                 "checks": store.node_checks(node)}
 
