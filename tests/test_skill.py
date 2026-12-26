@@ -35,8 +35,6 @@ TOKEN_HASH = hashlib.sha256(TOKEN.encode("utf-8")).hexdigest()
 LONG_HOSTS = ("alpha-long-hostname-01", "beta-long-hostname-02", "gamma-long-hostname-03", "delta-long-hostname-04")
 PLACEHOLDER_HOSTS = {"host", "host-a"}
 ACCEPT = "application/json, text/event-stream"
-# What pip prints when it cannot reach an index for the build backend.
-NO_INDEX_MARKS = ("No matching distribution found for setuptools", "Could not find a version that satisfies")
 
 
 @pytest.fixture
@@ -253,8 +251,8 @@ def test_package_data_covers_every_skill_file():
 
 
 def test_the_wheel_ships_the_skill(tmp_path):
-    """Builds the wheel the way an install does. pip fetches the build backend, so with no package index
-    in reach the build cannot start and the test is skipped; test_package_data_covers_every_skill_file still runs."""
+    """Builds the wheel with the setuptools of this environment. pip may reach no index, so it fetches nothing."""
+    pytest.importorskip("setuptools", minversion="77", reason="the test extra's setuptools is not installed")
     src = tmp_path / "src"
     src.mkdir()
     for name in ("pyproject.toml", "README.md", "LICENSE"):
@@ -262,10 +260,8 @@ def test_the_wheel_ships_the_skill(tmp_path):
     shutil.copytree(os.path.join(APP_DIR, "watchwire_mcp"), str(src / "watchwire_mcp"),
                     ignore=shutil.ignore_patterns("__pycache__"))
     out = tmp_path / "out"
-    done = subprocess.run([sys.executable, "-m", "pip", "wheel", str(src), "--no-deps", "-w", str(out)],
-                          capture_output=True, text=True, timeout=110)
-    if done.returncode != 0 and any(mark in done.stderr for mark in NO_INDEX_MARKS):
-        pytest.skip("no package index in reach, so pip could not fetch the build backend")
+    done = subprocess.run([sys.executable, "-m", "pip", "wheel", str(src), "--no-deps", "--no-index",
+                           "--no-build-isolation", "-w", str(out)], capture_output=True, text=True, timeout=110)
     assert done.returncode == 0, done.stderr[-2000:]
     wheels = glob.glob(os.path.join(str(out), "watchwire_mcp-*.whl"))
     assert len(wheels) == 1

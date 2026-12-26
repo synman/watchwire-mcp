@@ -132,7 +132,8 @@ The store is SQLite, from Python's standard library. No database, queue or cache
 | the account probes | Python 3.10 or newer and the `cswap` command of claude-swap, on the watched node | `pusher/probes/account_probes.py` |
 | `deploy/deploy.sh` | `git` and `ssh` where you run it; Linux with the systemd user manager on the service host | `deploy/deploy.sh` |
 | the container image | a container builder; the image brings Python and `gh`, not `az` | `Dockerfile` |
-| the tests | `pytest`, `pytest-xdist`, `pytest-timeout`, `pyyaml` | `pyproject.toml` `test` extra |
+| building or installing the package | `setuptools>=77` | `pyproject.toml` `[build-system]` |
+| the tests | `pytest`, `pytest-xdist`, `pytest-timeout`, `pyyaml`, `setuptools>=77` | `pyproject.toml` `test` extra |
 
 Two Python modules are optional and are not on a package index. `vault_secrets` is imported only when no token is given by environment or secret file. `node_whisper` is imported only when `WATCHWIRE_AGENT_URL` is unset. Set the tokens and the agent URL, as the quick start does, and neither is touched (proof: `watchwire_mcp/server.py` `admin_token`; `watchwire_mcp/mcpcall.py` `_bearer`; `watchwire_mcp/wake.py`).
 
