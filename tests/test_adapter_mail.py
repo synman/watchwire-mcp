@@ -1,7 +1,7 @@
 """mail adapter tests: a fake mailbox behind a fake call, and the engine end to end. No network."""
 import pytest
 
-from watchwire_mcp import engine
+from watchwire_mcp import config, engine
 from watchwire_mcp.adapters import mail as a
 
 TARGET = {"query": "subject:nightly report", "subject": "Nightly Report"}
@@ -210,6 +210,10 @@ def test_an_answer_with_no_message_list_is_an_error_not_an_empty_mailbox():
     ({"query": "a\nb"}, "mail query must be"),
     ({"query": "a", "subject": ""}, "mail subject must be"),
     ({"query": 'subject:"a b"'}, "mail query may not hold a double quote"),
+    ({"query": "a", "mailbox": ""}, "mail mailbox must be one mail address"),
+    ({"query": "a", "mailbox": "pat"}, "mail mailbox must be"),
+    ({"query": "a", "mailbox": "pat@example.test, sam@example.test"}, "mail mailbox must be"),
+    ({"query": "a", "mailbox": ["pat@example.test"]}, "mail mailbox must be"),
 ])
 def test_bad_targets_are_refused(target, text):
     with pytest.raises(ValueError, match=text):
@@ -218,4 +222,28 @@ def test_bad_targets_are_refused(target, text):
 
 def test_good_targets_pass():
     a.check_target(TARGET)
-    a.check_target({"query": "x" * 200, "subject": 'say "hi"'})
+    a.check_target({"query": "x" * 200, "subject": 'say "hi"', "mailbox": "pat.doe+bills@example.test"})
+
+
+def test_a_named_mailbox_goes_to_both_reads():
+    calls = []
+
+    def call(tool, args):
+        calls.append(args.get("mailbox"))
+        return {"mailbox": "pat@example.test", "messages": [msg("1", "10:00:00")] if tool == "mail_search" else []}
+    assert len(a.snapshot(call, {**TARGET, "mailbox": "Pat@example.test"})["mail"]) == 1
+    assert calls == ["Pat@example.test"] * 2
+
+
+@pytest.mark.parametrize("answer", [{}, {"mailbox": None}, {"mailbox": "sam@example.test"}])
+def test_a_server_that_read_another_mailbox_is_refused(answer):
+    with pytest.raises(ValueError, match="cannot choose a mailbox"):
+        a.snapshot(lambda tool, args: {"messages": [], **answer}, {**TARGET, "mailbox": "pat@example.test"})
+
+
+@pytest.mark.parametrize("value, mount", [(None, "az-teams-mcp"), (" ", "az-teams-mcp"), ("post-mcp", "post-mcp")])
+def test_the_setting_names_the_mail_server(monkeypatch, value, mount):
+    monkeypatch.delenv("WATCHWIRE_MAIL_MCP", raising=False)
+    if value is not None:
+        monkeypatch.setenv("WATCHWIRE_MAIL_MCP", value)
+    assert config.mail_mount() == mount

@@ -1,15 +1,19 @@
-"""mail: wake on each new message a search of the signed-in mailbox finds, read through az-teams-mcp.
+"""mail: wake on each new message a mailbox search finds, read through the server WATCHWIRE_MAIL_MCP names.
 
 The watched thing is a search, not one record, so the snapshot never closes. A wake names the sender,
 the subject and the time. It never carries the body: anyone can send mail, and a wake is read by an agent.
 """
+import re
 from datetime import datetime, timedelta
 
+from watchwire_mcp import config
+
 SOURCE = "mail"
-MOUNT = "az-teams-mcp"
+MOUNT = config.mail_mount()
 MIN_POLL = 60
 COUNT = 100
 TEXT_MAX = 200
+ADDRESS = re.compile(r"[^\s@\"\\]{1,64}@[A-Za-z0-9.-]{1,190}")
 SENDER_CHARS = 80
 SUBJECT_CHARS = 160
 # The search index can show a message after a newer one, so a message this much older than the newest
@@ -19,7 +23,7 @@ STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def check_target(target):
-    """Refuse a query or subject the mail search could not run. Raises ValueError."""
+    """Refuse a query, subject or mailbox the mail search could not run. Raises ValueError."""
     for key in ("query", "subject"):
         if key not in target:
             continue
@@ -28,12 +32,18 @@ def check_target(target):
             raise ValueError("mail %s must be 1 to %d printable characters on one line" % (key, TEXT_MAX))
     if '"' in target["query"]:
         raise ValueError("mail query may not hold a double quote")
+    if "mailbox" in target and not (isinstance(target["mailbox"], str) and ADDRESS.fullmatch(target["mailbox"])):
+        raise ValueError("mail mailbox must be one mail address")
 
 
-def _messages(call, tool, args):
-    out = call(tool, args)
+def _messages(call, tool, args, mailbox):
+    """The messages of one read. A server that knows one mailbox only drops the unknown argument and reads
+    its own, so a named mailbox counts only when the answer names it too."""
+    out = call(tool, {**args, "mailbox": mailbox} if mailbox else args)
     if not isinstance(out, dict) or not isinstance(out.get("messages"), list):
         raise RuntimeError("%s gave no message list" % tool)
+    if mailbox and str(out.get("mailbox")).lower() != mailbox.lower():
+        raise ValueError("this instance's mail server cannot choose a mailbox: leave mailbox out")
     return out["messages"]
 
 
@@ -52,10 +62,11 @@ def _since(newest):
 
 def snapshot(call, target):
     """The newest COUNT messages the search finds in any folder, without unsent drafts."""
-    found = _messages(call, "mail_search", {"query": target["query"], "count": COUNT})
+    mailbox = target.get("mailbox")
+    found = _messages(call, "mail_search", {"query": target["query"], "count": COUNT}, mailbox)
     full = min(m["ReceivedDateTime"] for m in found) if len(found) >= COUNT else None
     if found:
-        drafts = {m["Id"] for m in _messages(call, "mail_list", {"folder": "Drafts", "count": COUNT})}
+        drafts = {m["Id"] for m in _messages(call, "mail_list", {"folder": "Drafts", "count": COUNT}, mailbox)}
         found = [m for m in found if m["Id"] not in drafts]
     wanted = target.get("subject", "").lower()
     rows = sorted(_row(m) for m in found if wanted in (m.get("Subject") or "").lower())

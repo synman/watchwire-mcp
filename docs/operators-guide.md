@@ -304,9 +304,9 @@ The name is `<server>/<tool>`, and the value is the first 64 characters of the p
 
 ## Mail watches
 
-A `mail` watch holds one mailbox search. It reads the mailbox that the `az-teams-mcp` mount is signed in to, so every owner's mail watch reads that one mailbox.
+A `mail` watch holds one mailbox search. It reads through one MCP server: `az-teams-mcp`, or the one `WATCHWIRE_MAIL_MCP` names. With no `mailbox` key it reads that server's own first mailbox.
 
-Target keys: `query` (required, 1 to 200 characters, no double quote) and `subject` (optional, 1 to 200 characters). `query` goes to the mail search as written, so Outlook's own words work, such as `subject:nightly report` or `from:<name>`. A search can return a near match, so give `subject` too when only one thread should wake you: it is plain text, matched in any case anywhere in the subject, so `RE:` and `Automatic reply:` messages of the thread match as well. Both are checked at `watch_add` (`adapters/mail.py` `check_target`).
+Target keys: `query` (required, 1 to 200 characters, no double quote), `subject` (optional, 1 to 200 characters) and `mailbox` (optional, one mail address). `mailbox` works only where the mail server serves more than one mailbox and names in its answer the one it read. A server that ignores the key would read the wrong mailbox, so that watch is refused. `query` goes to the mail search as written, so Outlook's own words work, such as `subject:nightly report` or `from:<name>`. A search can return a near match, so give `subject` too when only one thread should wake you: it is plain text, matched in any case anywhere in the subject, so `RE:` and `Automatic reply:` messages of the thread match as well. All three are checked at `watch_add` (`adapters/mail.py` `check_target`).
 
 One thread:
 

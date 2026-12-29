@@ -77,9 +77,9 @@ description: Target keys, wake lines and traps for the 13 sources that watch a r
 
 ## mail
 
-- Target: `query` (no double quote). Optional `subject`, a case-insensitive piece of the subject.
+- Target: `query` (no double quote). Optional `subject`, a case-insensitive piece of the subject. Optional `mailbox`, an address, where the mail server serves more than one.
 - Line: "Mail from SENDER at TIME: SUBJECT". No body. Read the message before you act.
-- It searches the mailbox the service is signed in to, in every folder but drafts. Sent mail that matches wakes you too.
+- With no `mailbox` it searches the mail server's own first mailbox. It covers every folder but drafts. Sent mail that matches wakes you too.
 - "Mail search full: over 100 messages since the last read, older ones may be missed" means narrow the `query`.
 
 ## aem_pipeline

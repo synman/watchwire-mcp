@@ -8,7 +8,7 @@ import urllib.parse
 
 from watchwire_mcp import log_switch
 
-VERSION = "0.5.11"
+VERSION = "0.5.12"
 RELAY_SESSION = "watchwire-relay"
 _MCP_URLS_REFUSAL = ("WATCHWIRE_MCP_URLS must be name=url pairs, each name once, each url https or http to a "
                      "loopback host, with no credential, query or fragment")
@@ -256,6 +256,11 @@ def mcp_url(mount):
         return own
     base = env("MCP_BASE") or ("https://" + public_host() if public_host() else None)
     return base + "/" + mount if base else None
+
+
+def mail_mount():
+    """The MCP server a mail watch reads through, from WATCHWIRE_MAIL_MCP. It must serve mail_search and mail_list."""
+    return (env("MAIL_MCP") or "").strip() or "az-teams-mcp"
 
 
 def mcp_bearers():
