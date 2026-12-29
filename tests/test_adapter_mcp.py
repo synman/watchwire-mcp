@@ -341,6 +341,16 @@ def test_watch_add_names_a_server_that_does_not_answer(add, monkeypatch):
         watch_add(watch_id="w", source="mcp", target=target(), owner=OWNER, confirmed=True)
 
 
+def test_watch_add_shows_the_http_status_of_a_server_that_refuses(add, monkeypatch):
+    _, watch_add = add
+
+    def closed(tool, args):
+        raise urllib.error.HTTPError("https://x.example/secret-path", 403, "Forbidden", None, None)
+    monkeypatch.setattr(mcp, "default_call", closed)
+    with pytest.raises(ValueError, match="metrics-mcp did not list its tools: HTTPError 403$"):
+        watch_add(watch_id="w", source="mcp", target=target(), owner=OWNER, confirmed=True)
+
+
 def test_watch_add_refuses_an_unknown_target_key(add):
     _, watch_add = add
     with pytest.raises(ValueError, match="unknown key"):

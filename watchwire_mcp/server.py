@@ -110,8 +110,9 @@ def _check_mcp_read_only(target):
     except ValueError:
         raise
     except Exception as exc:
-        raise ValueError("mcp server %s did not list its tools: %s"
-                         % (target["server"], type(exc).__name__)) from None
+        code = getattr(exc, "code", None)  # an HTTPError's status: 403 is a closed door, 502 a server that is down
+        raise ValueError("mcp server %s did not list its tools: %s%s"
+                         % (target["server"], type(exc).__name__, " %d" % code if isinstance(code, int) else "")) from None
 
 
 # First line that fits. watch_sources returns it, so an agent meets it before it builds a wait of its own.
@@ -685,7 +686,8 @@ def build_server(store):
         each source accepts.
         Returns: count and sources, each with use_for (what wakes you) and its sorted required and
         optional target keys, unavailable, each source not set up here with its
-        reason, needs, the setup that closes the gap, and ask, how to get it, mcp_servers, the servers an mcp watch may call now,
+        reason, needs, the setup that closes the gap, and ask, how to get it, mcp_servers, the servers an mcp watch is allowed to
+        call, which is no proof that each one answers,
         how_to_choose, whose first line that fits says what to use, and no_fit, what to do when none fits.
         """
         from watchwire_mcp.adapters import mcp as mcp_source
