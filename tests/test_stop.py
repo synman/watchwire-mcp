@@ -13,10 +13,13 @@ import pytest
 from watchwire_mcp import server
 
 TOKEN = "test-token-" + "6" * 21
-# The real main() with the real web server. Only the poller is a stand-in: it takes a moment to finish its work.
+# The real main() with the real web server. Only the poller is a stand-in: it takes a moment to finish its work. The limit for
+# open requests is cut to one second, since each of these tests waits it out whole. The last test holds the real value.
 CHILD = """
 import time
 from watchwire_mcp import poller, server
+
+server.STOP_REQUESTS_SECONDS = 1
 
 class SlowPoller:
     def __init__(self, store, send): pass
@@ -72,6 +75,10 @@ def test_a_stop_with_a_request_open_ends_in_time_and_waits_for_the_poller(live, 
         with pytest.raises(TimeoutError):
             held.recv(1)  # still open: the server waits for the other 99 bytes
         child.send_signal(signum)
-        out = child.communicate(timeout=server.STOP_REQUESTS_SECONDS + 25)[0]
+        out = child.communicate(timeout=26)[0]
     assert "poller finished\nmain returned\n" in out, out
     assert child.returncode == 0, out
+
+
+def test_the_limit_for_open_requests_is_the_five_seconds_of_the_install_guide():
+    assert server.STOP_REQUESTS_SECONDS == 5
