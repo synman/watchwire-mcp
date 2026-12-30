@@ -22,6 +22,8 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import urllib.parse
 
 log = logging.getLogger("outside_check")
@@ -149,7 +151,34 @@ def parse_answer(text):
     return answer if isinstance(answer, dict) else {}
 
 
-def send_whisper(config, body, run=subprocess.run):
+def converse(argv, input=None, timeout=WHISPER_TIMEOUT, **_):
+    """Like subprocess.run for a stdio server, with stdin held open until the answer to request 2 arrives.
+
+    A server may drop a call still in progress when its input ends, so the answer is read first.
+    """
+    out = []
+    with tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        try:
+            proc.stdin.write(input)
+            proc.stdin.flush()
+            for line in proc.stdout:
+                out.append(line)
+                if parse_answer(line).get("id") == 2:
+                    break
+            proc.stdin.close()
+            proc.wait()
+        finally:
+            timer.cancel()
+            proc.kill()
+            proc.stdout.close()
+        err.seek(0)
+        return subprocess.CompletedProcess(argv, proc.returncode, "".join(out), err.read())
+
+
+def send_whisper(config, body, run=converse):
     """Dispatch one S2 heartbeat-alert through the local whisper server over stdio. Returns its id or None."""
     calls = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -192,7 +221,7 @@ def now_text():
 
 def run_once(config, run=subprocess.run, connect=socket.create_connection, send=None):
     """One cycle. Returns the verdict: up, back, back-unsent, miss, down, down-unsent or offline."""
-    sender = send or (lambda body: send_whisper(config, body, run=run))
+    sender = send or (lambda body: send_whisper(config, body))
     state = load_state(config["state_path"])
     readings = [(r["url"], r["code"], route_code(r["url"], run=run)) for r in config["routes"]]
     bad = [(url, want, got) for url, want, got in readings if not accepts(want, got)]

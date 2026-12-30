@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -196,3 +197,27 @@ def test_loopback_http_route_is_accepted(tmp_path, url):
 def test_other_plain_urls_are_refused(tmp_path, url):
     with pytest.raises(oc.ConfigError):
         make_config(tmp_path, routes=[{"url": url, "code": 200}])
+
+
+SLOW_SERVER = """
+import json, select, sys, time
+lines = [sys.stdin.readline() for _ in range(3)]
+time.sleep(0.2)
+if select.select([sys.stdin], [], [], 0)[0]:
+    sys.exit(0)  # input ended: drop the call in progress
+answer = {"type": "text", "text": json.dumps({"whisper_id": "held"})}
+print(json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"content": [answer]}}), flush=True)
+sys.stdin.read()
+"""
+
+
+def test_send_whisper_holds_input_open_until_the_answer(tmp_path):
+    server = tmp_path / "server.py"
+    server.write_text(SLOW_SERVER)
+    cfg = make_config(tmp_path, whisper_python=sys.executable, whisper_server=str(server))
+    assert oc.send_whisper(cfg, "hello") == "held"
+
+
+def test_a_silent_whisper_server_is_stopped_at_the_timeout():
+    proc = oc.converse([sys.executable, "-c", "import time; time.sleep(60)"], input="x\n", timeout=0.5)
+    assert proc.stdout == "" and proc.returncode != 0
