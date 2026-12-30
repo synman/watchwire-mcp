@@ -1274,9 +1274,10 @@ def main():
     gate = AdminTokenGate(hashlib.sha256(value.encode("utf-8")).hexdigest())
     app = build_http_app(mcp, gate, relay_hash)
     stop = threading.Event()
-    thread = threading.Thread(target=poller.Poller(store, wake.send, beat=health.beat).run,
-                              args=(stop,), daemon=True)
+    loop = poller.Poller(store, wake.send, beat=health.beat)
+    thread = threading.Thread(target=loop.run, args=(stop,), daemon=True)
     thread.start()
+    threading.Thread(target=health.end_if_stuck, args=(lambda: loop.moved, stop), daemon=True).start()
     log.info("start version=%s sdk=%s", config.VERSION, importlib.metadata.version("mcp"))
     log.info("listening port=%s", config.port())
     # uvicorn sends itself the same signal again once it has stopped. The default SIGTERM would end the process

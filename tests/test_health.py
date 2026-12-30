@@ -181,3 +181,103 @@ def test_run_as_a_program_it_exits_1_and_says_why(beat_file, web):
     ran = subprocess.run([sys.executable, "-m", "watchwire_mcp.health"], env=env, capture_output=True, text=True,
                          timeout=60)
     assert ran.returncode == 0 and ran.stderr.rstrip().endswith("healthy")
+
+
+class Ticks:
+    """A stop flag for the watchdog: a number of ticks, then stopped."""
+
+    def __init__(self, ticks):
+        self.left = ticks
+        self.waits = []
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        self.left -= 1
+        return self.left < 0
+
+
+def test_the_watchdog_ends_the_process_only_past_its_limit(caplog):
+    ended = []
+    limit = health.STUCK_LIMIT_SECONDS
+    health.end_if_stuck(lambda: 1000, Ticks(1), clock=lambda: 1000 + limit, end=ended.append)
+    assert ended == [] and "stuck" not in caplog.text
+    ticks = Ticks(5)
+    health.end_if_stuck(lambda: 1000, ticks, clock=lambda: 1001 + limit, end=ended.append)
+    assert ended == [health.STUCK_EXIT] and ticks.waits == [health.STUCK_TICK_SECONDS]
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert errors == ["poll loop stuck: last moved 901 s ago, limit 900 s, ending the process"]
+
+
+def test_the_watchdog_waits_well_past_the_health_check_and_ends_with_a_failure():
+    assert health.STUCK_LIMIT_SECONDS >= 3 * health.BEAT_LIMIT_SECONDS
+    assert health.STUCK_EXIT != 0
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_each_round_is_a_move_and_so_is_one_that_fails(monkeypatch, fails):
+    now = [5000.0]
+    monkeypatch.setattr(poller.time, "monotonic", lambda: now[0])
+    seen = []
+
+    def step():
+        seen.append(p.moved)
+        now[0] += 800  # slow, and under the limit
+        if fails:
+            raise RuntimeError("boom")
+
+    p = loop([], step=step)
+    now[0] += 50
+    p.run(Stop(3))
+    assert seen == [5050.0, 5850.0, 6650.0]
+
+
+def test_each_wake_in_a_round_is_a_move(monkeypatch, tmp_path):
+    now = [5000.0]
+    monkeypatch.setattr(poller.time, "monotonic", lambda: now[0])
+    store = Store(str(tmp_path / "w.db"))
+    for n, owner in enumerate(OWNERS):
+        store.add("t%d" % n, "timer", {"every": "1d"}, owner, now=1000, cursor={"next": 1000, "ticks": 0})
+    ages = []
+
+    def send(owner, body):
+        now[0] += 800
+        ages.append(now[0] - p.moved)
+        return True
+
+    p = loop([], store=store, send=send)
+    p.step()
+    assert ages == [800, 800, 800]
+
+
+# The real main(), poller loop and watchdog, with the limits cut short. Only the round and the web server are stand-ins.
+WATCHED = """
+import threading, time
+import uvicorn
+from watchwire_mcp import health, poller, server
+health.STUCK_LIMIT_SECONDS = 1
+health.STUCK_TICK_SECONDS = 0.1
+poller.start_runtime = lambda token: None
+run = poller.Poller.run
+poller.Poller.run = lambda self, stop: run(self, stop, tick=0.1)
+def stuck(self):
+    threading.Event().wait()
+def failing(self):
+    raise RuntimeError("boom")
+poller.Poller.step = %s
+uvicorn.run = lambda *a, **k: time.sleep(%d)
+server.main()
+print("main returned", flush=True)
+"""
+
+
+@pytest.mark.parametrize("round_, serves, code", [("stuck", 60, health.STUCK_EXIT), ("failing", 4, 0)])
+def test_a_stuck_loop_ends_the_real_service_and_a_failing_one_does_not(tmp_path, round_, serves, code):
+    env = log_checks.Env((k, v) for k, v in os.environ.items() if not k.startswith("WATCHWIRE_"))
+    env.update(HOME=str(tmp_path), WATCHWIRE_HOSTS="node-a", WATCHWIRE_SENDER="relay@node-a",
+               WATCHWIRE_OWNER="ops@node-a", WATCHWIRE_DB=str(tmp_path / "w.db"),
+               WATCHWIRE_ADMIN_TOKEN="test-token-" + "6" * 21)
+    ran = subprocess.run([sys.executable, "-c", WATCHED % (round_, serves)], env=env, capture_output=True, text=True,
+                         timeout=55)
+    assert ran.returncode == code, ran.stderr
+    assert ("poll loop stuck: last moved " in ran.stderr) is (code != 0), ran.stderr
+    assert ("main returned" in ran.stdout) is (code == 0)

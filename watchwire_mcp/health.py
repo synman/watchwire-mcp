@@ -16,6 +16,9 @@ from watchwire_mcp import config
 log = logging.getLogger("watchwire_mcp.health")
 # The longest gap in a working loop is about 45 s: one collect of 10 s, one wake of 20 s, one tick of 15 s.
 BEAT_LIMIT_SECONDS = 300
+STUCK_LIMIT_SECONDS = 900  # past the check's own limit, so the container reads unhealthy well before it ends itself
+STUCK_TICK_SECONDS = 15
+STUCK_EXIT = 70
 HTTP_SECONDS = 3
 
 
@@ -42,6 +45,23 @@ def poller_fault(clock=time.time):
     if abs(age) > BEAT_LIMIT_SECONDS:
         return "poll loop: last beat %d s ago, limit %d s" % (age, BEAT_LIMIT_SECONDS)
     return None
+
+
+def end_if_stuck(last_moved, stop, clock=time.monotonic, end=os._exit):
+    """End the process once the poll loop has not moved for STUCK_LIMIT_SECONDS, so its restart policy starts it again.
+
+    A stuck loop sends no wake, its own included, so nobody would be told. last_moved gives the clock() of the
+    loop's last move. A failed round is a move: a network fault must not become a restart loop. sys.exit would only
+    end this thread, and a normal exit would wait for the stuck one.
+    """
+    while not stop.wait(STUCK_TICK_SECONDS):
+        still = clock() - last_moved()
+        log.debug("poll loop last moved %d s ago", still)
+        if still > STUCK_LIMIT_SECONDS:
+            log.error("poll loop stuck: last moved %d s ago, limit %d s, ending the process", still,
+                      STUCK_LIMIT_SECONDS)
+            end(STUCK_EXIT)
+            return
 
 
 def http_fault():

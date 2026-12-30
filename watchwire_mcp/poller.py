@@ -113,6 +113,7 @@ class Poller:
         self.send = send
         self.clock = clock
         self.beat = beat or (lambda: None)  # told each time the loop moves on
+        self.moved = time.monotonic()  # when the loop last moved, failed rounds too: health.end_if_stuck reads it
         if engine is None:
             from watchwire_mcp import engine as engine
         if watch is None:
@@ -341,6 +342,7 @@ class Poller:
             body = wake.wake_body(group["lines"], told) if group["lines"] else None
             ok = True if body is None else self.send(owner, body)
             self.beat()  # a round with many slow wakes is slow, not stuck
+            self.moved = time.monotonic()
             if not ok:
                 for wid in group["wids"]:
                     self.last.pop(wid, None)
@@ -387,6 +389,7 @@ class Poller:
     def run(self, stop, tick=15):
         self.beat()
         while not stop.is_set():
+            self.moved = time.monotonic()
             config.check_log_switch()  # a level flip in the switch file applies to each tick
             try:
                 self.step()
