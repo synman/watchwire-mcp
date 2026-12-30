@@ -4,7 +4,8 @@
 Usage: outside_check.py --config PATH
 
 One run per call; launchd or cron runs it on a schedule. Each run GETs every route in the config
-with curl and compares the status code. When the routes fail, a control probe (a TCP connect to a
+with curl and compares the status code. A route that answers with any status was reached, so a wrong status is a miss.
+When no failed route answers at all, a control probe (a TCP connect to a
 host on the same network path that is not the watched host) decides the cause:
   - control fails: this node is offline. Log it, count nothing, send nothing.
   - control passes: a miss. After `misses_to_alarm` misses in a row, send one "down" whisper.
@@ -21,11 +22,15 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
+import urllib.parse
 
 log = logging.getLogger("outside_check")
 CURL_TIMEOUT = 10
 CONTROL_TIMEOUT = 5
 WHISPER_TIMEOUT = 60
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
 class ConfigError(Exception):
@@ -51,6 +56,18 @@ def want_text(want):
     return " or ".join(str(c) for c in want) if isinstance(want, list) else str(want)
 
 
+def allowed_url(url):
+    """https to any host, or plain http to this node's own loopback."""
+    if not isinstance(url, str):
+        return False
+    if url.startswith("https://"):
+        return True
+    try:
+        return url.startswith("http://") and urllib.parse.urlsplit(url).hostname in LOOPBACK
+    except ValueError:
+        return False
+
+
 def load_config(path):
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as fh:
@@ -63,9 +80,9 @@ def load_config(path):
         raise ConfigError("config missing key(s): %s" % ", ".join(missing))
     routes = raw["routes"]
     if not isinstance(routes, list) or not routes or not all(
-            isinstance(r, dict) and isinstance(r.get("url"), str) and r["url"].startswith("https://")
+            isinstance(r, dict) and allowed_url(r.get("url"))
             for r in routes):
-        raise ConfigError("routes must be a non-empty list of {url: https://..., code: int or list of int}")
+        raise ConfigError("routes must be a non-empty list of {url: https://... or loopback http://..., code: int or list of int}")
     for r in routes:
         if not valid_code(r.get("code")):
             raise ConfigError("route %s: code must be an integer or a non-empty list of integers" % r["url"])
@@ -134,7 +151,34 @@ def parse_answer(text):
     return answer if isinstance(answer, dict) else {}
 
 
-def send_whisper(config, body, run=subprocess.run):
+def converse(argv, input=None, timeout=WHISPER_TIMEOUT, **_):
+    """Like subprocess.run for a stdio server, with stdin held open until the answer to request 2 arrives.
+
+    A server may drop a call still in progress when its input ends, so the answer is read first.
+    """
+    out = []
+    with tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        try:
+            proc.stdin.write(input)
+            proc.stdin.flush()
+            for line in proc.stdout:
+                out.append(line)
+                if parse_answer(line).get("id") == 2:
+                    break
+            proc.stdin.close()
+            proc.wait()
+        finally:
+            timer.cancel()
+            proc.kill()
+            proc.stdout.close()
+        err.seek(0)
+        return subprocess.CompletedProcess(argv, proc.returncode, "".join(out), err.read())
+
+
+def send_whisper(config, body, run=converse):
     """Dispatch one S2 heartbeat-alert through the local whisper server over stdio. Returns its id or None."""
     calls = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -177,7 +221,7 @@ def now_text():
 
 def run_once(config, run=subprocess.run, connect=socket.create_connection, send=None):
     """One cycle. Returns the verdict: up, back, back-unsent, miss, down, down-unsent or offline."""
-    sender = send or (lambda body: send_whisper(config, body, run=run))
+    sender = send or (lambda body: send_whisper(config, body))
     state = load_state(config["state_path"])
     readings = [(r["url"], r["code"], route_code(r["url"], run=run)) for r in config["routes"]]
     bad = [(url, want, got) for url, want, got in readings if not accepts(want, got)]
@@ -193,7 +237,8 @@ def run_once(config, run=subprocess.run, connect=socket.create_connection, send=
                 verdict = "back-unsent"
         # A "back" that could not be sent keeps the down state, so the next cycle sends it again.
         state = {"misses": 0, "down": state["down"] and verdict == "back-unsent"}
-    elif not control_ok(config["control"]["host"], config["control"]["port"], connect=connect):
+    elif (all(got == 0 for _, _, got in bad)
+          and not control_ok(config["control"]["host"], config["control"]["port"], connect=connect)):
         verdict = "offline"
     else:
         state["misses"] += 1
