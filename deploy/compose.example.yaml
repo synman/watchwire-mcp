@@ -43,13 +43,10 @@ services:
       - source: rooms_bearer
         target: WATCHWIRE_MCP_BEARER.rooms-mcp
     healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import sys, urllib.request as r, urllib.error as e\ntry:\n    r.urlopen('http://127.0.0.1:8793/mcp', timeout=3)\n    sys.exit(1)\nexcept e.HTTPError as x:\n    sys.exit(0 if x.code in (405, 406) else 1)\nexcept Exception:\n    sys.exit(1)\n"
+      # Red when the web half does not answer, and when the poll loop has not moved for 300 s.
+      test: ["CMD", "python", "-m", "watchwire_mcp.health"]
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
       start_period: 20s
 secrets:

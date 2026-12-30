@@ -72,7 +72,7 @@ def test_start_line_names_the_server_version_and_the_sdk(tmp_path, monkeypatch, 
     monkeypatch.setattr(poller, "patch_github", lambda: None)
     monkeypatch.setattr(poller, "patch_process", lambda *a, **k: None)
     monkeypatch.setattr(poller, "start_runtime", lambda *a, **k: None)
-    monkeypatch.setattr(poller, "Poller", lambda *a: types.SimpleNamespace(run=lambda stop, tick=15: None))
+    monkeypatch.setattr(poller, "Poller", lambda *a, **k: types.SimpleNamespace(run=lambda stop, tick=15: None))
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     with log_checks.fresh_root():
         server.main()
@@ -174,6 +174,6 @@ def test_each_poller_tick_checks_the_switch(monkeypatch):
     monkeypatch.setattr(config, "check_log_switch", lambda: checks.append(1))
     stop = threading.Event()
     pool = types.SimpleNamespace(shutdown=lambda **kwargs: None)
-    one = types.SimpleNamespace(step=stop.set, _chat_pool=pool, _record_pool=pool)
+    one = types.SimpleNamespace(step=stop.set, beat=lambda: None, _chat_pool=pool, _record_pool=pool)
     poller.Poller.run(one, stop, tick=0)
     assert checks == [1]

@@ -96,6 +96,7 @@ Each row gives the symptom, the cause and where the cause is proven, and the fix
 
 | Symptom | Cause (proof) | Fix |
 |---|---|---|
+| The container is `unhealthy` and `docker inspect` shows `poll loop: last beat <N> s ago, limit 300 s` | The tools still answer, but the poll loop has stopped or every round fails, so no watch wakes anyone (`health.py` `poller_fault`). | Read the log for `poll step failed` or `reads still going`, then restart the container. |
 | A wake reads `Node <node> report stale: no report within <N> s, pusher or node is down` | The stored report is older than `stale_after`, or there is none, and the watch had seen a fresh report before (`adapters/process.py` `snapshot`, `diff`). | Check the pusher's stderr log for the last `cycle ... pushed=True` line. If there are none, the pusher is not pushing. The service raises no alert of its own for a node that cannot reach the service host. |
 | No wake at all for a node whose pusher never pushed | A stale line needs a change from fresh to stale. A watch that never saw a fresh report keeps a stale state and sends nothing. | Check the pusher on that node. Its first fresh report later arrives as `Node <node> reporting again`. |
 | A wake reads `Node <node> reporting again` you did not expect | The watch saw a stale state, then a fresh report. This follows the case above (`adapters/process.py` `diff`). | No action unless the pusher was meant to be down. |

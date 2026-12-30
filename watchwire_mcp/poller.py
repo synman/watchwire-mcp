@@ -108,10 +108,11 @@ def start_runtime(token):
 
 class Poller:
     def __init__(self, store, send, clock=time.time, engine=None, watch=None, call_for=None,
-                 chat_client=None):
+                 chat_client=None, beat=None):
         self.store = store
         self.send = send
         self.clock = clock
+        self.beat = beat or (lambda: None)  # told each time the loop moves on
         if engine is None:
             from watchwire_mcp import engine as engine
         if watch is None:
@@ -339,6 +340,7 @@ class Poller:
             told = {wid: live[wid].get("instructions") for wid in group["wids"]}
             body = wake.wake_body(group["lines"], told) if group["lines"] else None
             ok = True if body is None else self.send(owner, body)
+            self.beat()  # a round with many slow wakes is slow, not stuck
             if not ok:
                 for wid in group["wids"]:
                     self.last.pop(wid, None)
@@ -383,10 +385,12 @@ class Poller:
         return sorted(sent_owners)
 
     def run(self, stop, tick=15):
+        self.beat()
         while not stop.is_set():
             config.check_log_switch()  # a level flip in the switch file applies to each tick
             try:
                 self.step()
+                self.beat()  # not after a failed round: a loop that only fails must go red
             except Exception as exc:
                 log.warning("poll step failed: %s", type(exc).__name__)
             stop.wait(tick)

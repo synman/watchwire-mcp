@@ -177,7 +177,7 @@ def test_the_service_raises_stored_timers_before_it_polls(tmp_path, monkeypatch)
     seen = []
 
     class Quiet:
-        def __init__(self, store, send):
+        def __init__(self, store, send, beat):
             seen.append(store.get("t1")["target"]["every"])
 
         def run(self, stop):
