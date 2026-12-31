@@ -22,7 +22,7 @@ from watchwire_mcp import poller, server
 server.STOP_REQUESTS_SECONDS = 1
 
 class SlowPoller:
-    def __init__(self, store, send): pass
+    def __init__(self, store, send, beat): pass
     def run(self, stop):
         stop.wait()
         time.sleep(0.5)

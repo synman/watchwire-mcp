@@ -39,6 +39,8 @@ Write `DEBUG` into the switch file: `echo DEBUG > ~/.config/log-switch/watchwire
 | 5 in a row | Unread cycles before a check reads false (`unread_checks`) | Pusher config key; default `UNREAD_CHECKS`; `hold_unread()` |
 | 10 s | Runner timeout for each check | `RUN_TIMEOUT` (`pusher/watch_push.py`) |
 | 60 s | HTTP timeout for a push | `urlopen(..., timeout=60)` (`watchwire_mcp/mcpcall.py`) |
+| 300 s | Age of the poll loop's last beat at which the health check goes red | `BEAT_LIMIT_SECONDS` (`watchwire_mcp/health.py`) |
+| 900 s | Time without a move at which a stuck poll loop ends the service, exit code 70 | `STUCK_LIMIT_SECONDS`, `STUCK_EXIT` (`watchwire_mcp/health.py`) |
 | 60 s | Service poll floor per process watch | `MIN_POLL = 60` (`adapters/process.py`); the engine uses `max(MIN_POLL, 60)` (`engine.py` `_poll_one`) |
 | 15 s | Service loop tick | `Poller.run`, `tick=15` (`watchwire_mcp/poller.py`) |
 | 4 and 4 | Chat reads and record reads the service runs at once, each kind in its own pool | `CHAT_READERS`, `RECORD_READERS` (`poller.py`) |

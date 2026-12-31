@@ -183,6 +183,7 @@ Every setting is an environment variable. "Fed by the deploy" means you supply t
 - `watchwire_mcp/server.py`: MCP server, the nine tools and the admin-token gate
 - `watchwire_mcp/store.py`: SQLite store for watches, events and node process reports
 - `watchwire_mcp/poller.py`: polling loop and the readers it installs for `github` and `process`
+- `watchwire_mcp/health.py`: the container's health check, red when the web half does not answer or the poll loop has stopped, and the watchdog that ends the service when the loop is stuck
 - `watchwire_mcp/engine.py`: the watch engine, which keeps one cursor per watch
 - `watchwire_mcp/watch.py`: the watch call helpers and the chat poll
 - `watchwire_mcp/mcpcall.py`: minimal streamable-HTTP client for other MCP servers

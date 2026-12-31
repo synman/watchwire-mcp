@@ -697,7 +697,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.5.13"
+    assert sdk_names.server_version(mcp) == "0.5.15"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
@@ -739,7 +739,7 @@ def test_main_wires_token_hash_poller_and_stop_event(tmp_path, monkeypatch):
     instances = []
 
     class FakePoller:
-        def __init__(self, store, send):
+        def __init__(self, store, send, beat):
             self.store = store
             self.send = send
             self.stop = None
@@ -1047,7 +1047,7 @@ def test_bind_env_row_passes_host_to_uvicorn(tmp_path, monkeypatch):
     monkeypatch.setattr(wake, "send", lambda *args, **kwargs: None)
 
     class QuietPoller:
-        def __init__(self, store, send):
+        def __init__(self, store, send, beat):
             pass
 
         def run(self, stop):
@@ -1303,7 +1303,7 @@ def run_main_with_a_vault_relay(tmp_path, monkeypatch, caplog, held, given=None)
     monkeypatch.setattr(poller, "patch_github", lambda: None)
     monkeypatch.setattr(poller, "patch_process", lambda store: None)
     monkeypatch.setattr(poller, "start_runtime", lambda token: None)
-    monkeypatch.setattr(poller, "Poller", lambda store, send: types.SimpleNamespace(run=lambda stop: None))
+    monkeypatch.setattr(poller, "Poller", lambda store, send, beat: types.SimpleNamespace(run=lambda stop: None))
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
     caplog.set_level(logging.DEBUG, logger="watchwire_mcp")
     with suppress(SystemExit):
@@ -1366,7 +1366,7 @@ def test_main_passes_relay_hash_to_build_http_app(tmp_path, monkeypatch):
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
 
     class QuietPoller:
-        def __init__(self, store, send):
+        def __init__(self, store, send, beat):
             pass
 
         def run(self, stop):
@@ -1502,7 +1502,7 @@ def _stub_main_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(poller, "start_runtime", lambda token: None)
 
     class QuietPoller:
-        def __init__(self, store, send):
+        def __init__(self, store, send, beat):
             pass
 
         def run(self, stop):
