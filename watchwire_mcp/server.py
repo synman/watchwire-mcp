@@ -1069,6 +1069,7 @@ def build_server(store):
             store.remove(watch_id, owner)
         except KeyError:
             raise ValueError("no such watch: %s" % watch_id) from None
+        log.info("watch removed id=%s source=%s owner=%s", watch_id, watch["source"], owner)
         return {"removed": watch_id}
 
     @mcp.tool(name="watch_report", annotations={"title": "Report Processes", "readOnlyHint": False})

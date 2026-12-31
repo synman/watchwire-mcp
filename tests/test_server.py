@@ -406,6 +406,17 @@ def test_watch_remove_preview_then_confirmed(store, mcp):
         remove("r1", OWNER_A, confirmed=True)
 
 
+def test_watch_remove_logs_what_went_and_whose_it_was(store, mcp, caplog):
+    jira(store)
+    remove = tool(mcp, "watch_remove")
+    caplog.set_level(logging.INFO, logger=server.log.name)
+    remove("w1", OWNER_A)
+    assert "watch removed" not in caplog.text
+    remove("w1", OWNER_A, confirmed=True)
+    assert "watch removed id=w1 source=jira owner=%s" % OWNER_A in caplog.text
+    assert "X-1" not in caplog.text
+
+
 def test_watch_remove_owner_mismatch(store, mcp):
     jira(store, "r2")
     remove = tool(mcp, "watch_remove")
@@ -686,7 +697,7 @@ def test_build_server_origins_and_version(store, monkeypatch):
     mcp = server.build_server(store)
     assert sdk_names.transport_security(mcp).allowed_origins == [
         "https://watch.example.test", "https://127.0.0.1:1", "http://watch.example.test", "http://127.0.0.1:1"]
-    assert sdk_names.server_version(mcp) == "0.5.12"
+    assert sdk_names.server_version(mcp) == "0.5.13"
 
 
 def test_admin_token_reads_vault_from_services_path_at_end(monkeypatch):
