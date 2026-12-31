@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 SOURCE = "http_probe"
 MOUNT = None
 MIN_POLL = 60
+MAX_INTERVAL = 86400
 TIMEOUT = 5
 MAX_BODY = 1048576
 OPS = ("eq", "ne", "lt", "gt", "matches")
@@ -122,6 +123,14 @@ def validate(target):
         if config.probe_basic_auth() is None:
             raise ValueError("probe basic auth unavailable")
         _basic_auth_allowed(_field(target, "url"))
+    interval = target.get("interval", MIN_POLL)
+    if isinstance(interval, bool) or not isinstance(interval, int) or not MIN_POLL <= interval <= MAX_INTERVAL:
+        raise ValueError("probe interval must be an integer %d to %d seconds" % (MIN_POLL, MAX_INTERVAL))
+
+
+def poll_gap(target):
+    """Seconds between polls of this target: its interval, else the shortest one."""
+    return target.get("interval", MIN_POLL)
 
 
 def default_call(tool, args, opener=None):

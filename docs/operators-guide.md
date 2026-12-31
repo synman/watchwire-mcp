@@ -186,7 +186,7 @@ A line with that mark is not the whole message. Read the message in the chat bef
 
 ## HTTP probe watches
 
-An `http_probe` watch GETs its `url` on each poll and reads one value from the answer: `json_path` (a dot path into a JSON body; a digit segment indexes a list) or `pattern` (a regex; group 1 when it has a group, else the whole match). It then tests `when`, an object with `op` (`eq`, `ne`, `lt`, `gt` or `matches`) and `value`. Optional `auth: "basic"` sends `WATCHWIRE_PROBE_BASIC_AUTH`. Each `pattern` and `matches` search runs in a child process killed after 2 s; a timed-out search logs the WARNING `owner regex timed out after 2.0 s` and reads as no match.
+An `http_probe` watch GETs its `url` on each poll and reads one value from the answer: `json_path` (a dot path into a JSON body; a digit segment indexes a list) or `pattern` (a regex; group 1 when it has a group, else the whole match). It then tests `when`, an object with `op` (`eq`, `ne`, `lt`, `gt` or `matches`) and `value`. Optional `auth: "basic"` sends `WATCHWIRE_PROBE_BASIC_AUTH`. Optional `interval` is whole seconds between polls, 60 to 86400, default 60 (`http_probe.py` `poll_gap`). Each `pattern` and `matches` search runs in a child process killed after 2 s; a timed-out search logs the WARNING `owner regex timed out after 2.0 s` and reads as no match.
 
 A `pattern` or a `matches` value over 256 characters, with a nested repeat or with a backreference, is refused. A regex reads at most the first 64 KiB of the body or the value.
 

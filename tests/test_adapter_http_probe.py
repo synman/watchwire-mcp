@@ -601,3 +601,21 @@ def test_the_default_opener_trusts_the_same_ca_as_the_mcp_client():
     from watchwire_mcp import mcpcall
     held = [h for h in hp._default_opener().handlers if isinstance(h, urllib.request.HTTPSHandler)]
     assert [h._context for h in held] == [mcpcall.CTX]
+
+
+@pytest.mark.parametrize("interval", [60, 86400])
+def test_validate_takes_an_interval_in_bounds(monkeypatch, interval):
+    allow(monkeypatch)
+    hp.validate(tgt(interval=interval))
+    assert hp.poll_gap(tgt(interval=interval)) == interval
+
+
+@pytest.mark.parametrize("interval", [59, 86401, True, 60.0, "3600"])
+def test_validate_refuses_a_bad_interval(monkeypatch, interval):
+    allow(monkeypatch)
+    with pytest.raises(ValueError, match="^probe interval must be an integer 60 to 86400 seconds$"):
+        hp.validate(tgt(interval=interval))
+
+
+def test_poll_gap_without_an_interval_is_the_shortest():
+    assert hp.poll_gap(tgt()) == 60

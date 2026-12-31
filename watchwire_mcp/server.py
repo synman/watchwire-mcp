@@ -50,7 +50,7 @@ SOURCE_FIELDS = {
                        "operator_ids", "poll_seconds", "agent_posts", "skip_openings")),
     "crashlytics": (("project", "app"), ()),
     "github": (("repo",), ("events", "interval", "issue", "kind", "pr", "skip_actors")),
-    "http_probe": (("url", "when"), ("auth", "json_path", "pattern")),
+    "http_probe": (("url", "when"), ("auth", "interval", "json_path", "pattern")),
     "jira": (("key",), ()),
     "kb": (("topic",), ()),
     "mail": (("query",), ("mailbox", "subject")),

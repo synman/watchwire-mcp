@@ -50,7 +50,8 @@ description: How to build mcp, azure and http_probe watches that read a value on
 - A good poll followed by a failed one wakes "ADDRESS unreachable". The next 2xx answer wakes "ADDRESS reachable again". A word in capitals, such as ADDRESS or VALUE, stands for a value.
 - "reachable again" says only that the poll got a 2xx answer. It does not check the predicate.
 - The predicate wakes only when its truth changes: "ADDRESS now OP VALUE (value READ)", or "ADDRESS no longer OP VALUE". A changed value with the same truth is silent.
-- Polls no faster than every 60 seconds. A regex runs in a child process killed after 2 seconds. A timeout reads as no match.
+- Optional `interval` is whole seconds between polls, 60 to 86400. The default is 60. Use 3600 or more for a page that moves a few times a year. A failed poll then wakes, and the next good one can be a whole interval later.
+- A regex runs in a child process killed after 2 seconds. A timeout reads as no match.
 
 ## Predicates for mcp and azure
 
