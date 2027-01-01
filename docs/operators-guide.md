@@ -392,7 +392,7 @@ A repository watch never closes by itself (proof: `tests/test_adapter_github_rep
 The target and the source cannot be edited, because a watch's place belongs to its target. A closed or stopped watch is refused. To change a target with no gap:
 
 1. Add a second watch with the new target.
-2. Wait until the old watch has polled once more. 2 minutes covers the sources that poll every 60 s. Wait 6 minutes for `presence` and `smoke_pack`, 16 for `crashlytics` and `venafi_certificate`, the `interval` plus 2 minutes for `azure`, `mcp` and a repository watch, and a chat's own `poll_seconds` plus a minute when it is longer (proof: `grep "^MIN_POLL" watchwire_mcp/adapters/*.py`; `watchwire_mcp/poller.py` `CHAT_POLL_SECONDS`).
+2. Wait until the old watch has polled once more. 2 minutes covers the sources that poll every 60 s. Wait 6 minutes for `mail`, `presence` and `smoke_pack`, 16 for `crashlytics` and `venafi_certificate`, the `interval` plus 2 minutes for `azure`, `mcp` and a repository watch, and a chat's own `poll_seconds` plus a minute when it is longer (proof: `grep "^MIN_POLL" watchwire_mcp/adapters/*.py`; `watchwire_mcp/poller.py` `CHAT_POLL_SECONDS`).
 3. Remove the old watch. Its stored events go with it, so read them with `watch_events` first if you need them.
 
 A change that lands while both run can wake the owner twice. Handle it once.

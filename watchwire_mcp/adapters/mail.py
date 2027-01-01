@@ -10,7 +10,8 @@ from watchwire_mcp import config
 
 SOURCE = "mail"
 MOUNT = config.mail_mount()
-MIN_POLL = 60
+# A mail provider throttles a mailbox that is searched every minute.
+MIN_POLL = 300
 COUNT = 100
 TEXT_MAX = 200
 ADDRESS = re.compile(r"[^\s@\"\\]{1,64}@[A-Za-z0-9.-]{1,190}")

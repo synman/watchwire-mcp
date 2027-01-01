@@ -230,6 +230,10 @@ class EngineFaultTests(unittest.TestCase):
                      "429 Too Many Requests", "429 too many connections", "too many requests"):
             self.assertTrue(engine.is_429(RuntimeError(text)), text)
 
+    def test_a_mail_server_saying_it_was_answered_429_is_a_429(self):
+        text = "mail list answered 429 ApplicationThrottled: Graph asks for a pause, wait a minute"
+        self.assertTrue(engine.is_429(RuntimeError(text)))
+
     def test_error_code_httperror_and_rate_limit_forms_are_429(self):
         for text in ("error 429", "code 429", "HTTPError: 429", "rate limit (429)"):
             self.assertTrue(engine.is_429(RuntimeError(text)), text)

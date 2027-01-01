@@ -39,7 +39,7 @@ class Watch:
 
 
 def test_contract():
-    assert (a.SOURCE, a.MOUNT, a.MIN_POLL) == ("mail", "az-teams-mcp", 60)
+    assert (a.SOURCE, a.MOUNT, a.MIN_POLL) == ("mail", "az-teams-mcp", 300)
 
 
 def test_reads_the_search_then_the_drafts():

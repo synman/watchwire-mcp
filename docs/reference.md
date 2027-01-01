@@ -87,7 +87,7 @@ A source reads through an MCP server, through a command line tool, or by itself.
 | `azure` | the `az` command, signed in |
 | `mcp` | any server named in `WATCHWIRE_MCP_SERVERS` |
 | `chat` | `az-teams-mcp` |
-| `mail` | `az-teams-mcp`, or the server `WATCHWIRE_MAIL_MCP` names |
+| `mail` | `az-teams-mcp`, or the server `WATCHWIRE_MAIL_MCP` names. It polls every 300 s |
 | `presence` | `az-meetings-mcp` |
 | `jira`, `stash` | `atlassian-mcp` |
 | `servicenow`, `snow_approvals` | `snow-mcp` |

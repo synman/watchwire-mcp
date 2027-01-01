@@ -9,7 +9,7 @@ import base64, importlib, json, re, urllib.error
 log = logging.getLogger(__name__)
 
 SOURCE_NAME = re.compile(r"[a-z][a-z0-9_]*")
-HTTP_429_TEXT = re.compile(r"(?i)\b(http|status(?:_?code)?|error|code|httperror)(\s+code)?[\s:=]{1,3}429\b|\bhttp/\d(?:\.\d)?\s+429\b|\brate.?limit(?:ed)?(?:\s+(?:exceeded|reached|hit))?\W{0,3}429\b(?!\s*(?:s\b|sec|second|ms\b|min))|\b429\s+(?:too many|rate.?limit)|too many requests")
+HTTP_429_TEXT = re.compile(r"(?i)\b(http|status(?:_?code)?|error|code|httperror)(\s+code)?[\s:=]{1,3}429\b|\bhttp/\d(?:\.\d)?\s+429\b|\brate.?limit(?:ed)?(?:\s+(?:exceeded|reached|hit))?\W{0,3}429\b(?!\s*(?:s\b|sec|second|ms\b|min))|\banswered\s+429\b|\b429\s+(?:too many|rate.?limit)|too many requests")
 
 
 class BadSource(ImportError):
