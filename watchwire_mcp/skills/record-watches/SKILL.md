@@ -20,6 +20,7 @@ description: Target keys, wake lines and traps for the 13 sources that watch a r
 - With `once` true the watch ends on its first wake, whatever that wake says.
 - Timeouts, 5xx answers and connection or TLS faults are skipped with no count and no wake, for as long as they last. Silence does not prove the source was read.
 - An error that only comes as text is skipped for 502, 503, 504, a timeout and the like. Other errors count.
+- A `jira` watch whose sign-in failed is held, not stopped: one "sign-in failed" line, then a try every 15 minutes. Do not add it again.
 - 3 counted failures in a row, such as "record not found", send a "STOPPED" line. A rate limit (429) stops the watch at once.
 - In wake text, a run of 40 or more id or path characters with letters and digits is masked. At the end of a line, 16 is enough.
 

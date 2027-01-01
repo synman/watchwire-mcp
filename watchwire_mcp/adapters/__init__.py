@@ -9,3 +9,7 @@ Contract. An adapter module defines:
   diff(old, new) -> list[str]. The events that changed between two snapshots, one string each.
   default_call(tool, args), only when MOUNT is None: the call the engine passes to snapshot.
 """
+
+
+class SignInFailed(ValueError):
+    """The server behind a source could not sign in, so the read says nothing about the record."""
