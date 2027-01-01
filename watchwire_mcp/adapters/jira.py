@@ -3,6 +3,8 @@
 Pure functions only. The engine owns the cursor, so snapshot and diff hold no state.
 """
 
+from watchwire_mcp.adapters import SignInFailed
+
 SOURCE = "jira"
 MOUNT = "atlassian-mcp"
 MIN_POLL = 60
@@ -17,6 +19,11 @@ def snapshot(call, target):
     result = call("atl_jira_get_issue", {"issue_key": key, "fields": FIELDS})
     issue = result.get("issue") if isinstance(result, dict) else None
     if not isinstance(issue, dict):
+        # A dead token reads as a missing issue, so ask the server how its sign-in stands.
+        state = call("atl_readiness", {})
+        jira = state.get("components", {}).get("jira", {}) if isinstance(state, dict) else {}
+        if jira.get("classification") == "authentication_failed":
+            raise SignInFailed("jira: sign-in failed")
         raise ValueError("jira: record not found: %s" % key)
     fields = issue["fields"]
     assignee = fields.get("assignee")

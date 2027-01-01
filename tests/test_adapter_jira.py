@@ -1,6 +1,6 @@
 """jira adapter tests: a fake call and trimmed inline samples; the engine end to end. No network."""
 import copy, json, unittest
-from watchwire_mcp.adapters import jira as a
+from watchwire_mcp.adapters import SignInFailed, jira as a
 from watchwire_mcp import engine
 
 
@@ -89,6 +89,26 @@ class TestSnapshot(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             a.snapshot(lambda tool, args: {"ok": False, "issue": None}, {"key": "DEMO-9"})
         self.assertEqual(str(ctx.exception), "jira: record not found: DEMO-9")
+
+    def test_a_missing_issue_under_a_failed_sign_in_is_not_called_not_found(self):
+        seen = []
+
+        def call(tool, args):
+            seen.append(tool)
+            if tool == "atl_readiness":
+                return {"components": {"jira": {"classification": "authentication_failed"}}}
+            return {"ok": False}
+
+        with self.assertRaises(SignInFailed) as ctx:
+            a.snapshot(call, {"key": "DEMO-9"})
+        self.assertEqual(str(ctx.exception), "jira: sign-in failed")
+        self.assertEqual(seen, ["atl_jira_get_issue", "atl_readiness"])
+
+    def test_a_working_sign_in_leaves_the_issue_not_found(self):
+        for state in ("available", "permission_denied"):
+            with self.assertRaises(ValueError) as ctx:
+                a.snapshot(lambda tool, args: {"components": {"jira": {"classification": state}}}, {"key": "DEMO-9"})
+            self.assertEqual(str(ctx.exception), "jira: record not found: DEMO-9")
 
     def test_text_answer_raises_not_found(self):
         with self.assertRaises(ValueError):

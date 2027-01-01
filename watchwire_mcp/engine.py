@@ -6,10 +6,16 @@ and it prints the lines and saves the cursors this module returns.
 import logging
 import base64, importlib, json, re, urllib.error
 
+from watchwire_mcp.adapters import SignInFailed
+
 log = logging.getLogger(__name__)
 
 SOURCE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 HTTP_429_TEXT = re.compile(r"(?i)\b(http|status(?:_?code)?|error|code|httperror)(\s+code)?[\s:=]{1,3}429\b|\bhttp/\d(?:\.\d)?\s+429\b|\brate.?limit(?:ed)?(?:\s+(?:exceeded|reached|hit))?\W{0,3}429\b(?!\s*(?:s\b|sec|second|ms\b|min))|\banswered\s+429\b|\b429\s+(?:too many|rate.?limit)|too many requests")
+
+
+SIGN_IN_RETRY_SECONDS = 900  # a dead token tried every minute can get the account locked
+TOLD_SIGN_IN = -1  # in fails: the owner has been told about this sign-in failure
 
 
 class BadSource(ImportError):
@@ -71,9 +77,17 @@ def _failure(wid, w, e, transient, fails):
     if is_429(e):
         return (["STOPPED %s src=%s :: rate limited (429), not retried" % (wid, src)],
                 [_cursor_line(wid, {"cursor": old, "stopped": "429"})])
+    if isinstance(e, SignInFailed):
+        if fails.get(wid) == TOLD_SIGN_IN:
+            return [], []
+        fails[wid] = TOLD_SIGN_IN
+        # "health" keeps a once watch open: the line is about the reading, not the record.
+        return (["NEW %s src=%s :: sign-in failed: the watch is held and tries again every %d minutes, "
+                 "so do not add it again" % (wid, src, SIGN_IN_RETRY_SECONDS // 60)],
+                [_cursor_line(wid, {"cursor": old, "health": True})])
     if transient(e):
         return [], []
-    fails[wid] = fails.get(wid, 0) + 1
+    fails[wid] = max(fails.get(wid, 0), 0) + 1
     if fails[wid] < 3:
         return [], []
     msg = _flat("%s: %s" % (type(e).__name__, str(e)[:200]))
@@ -157,6 +171,8 @@ def poll_watches(watches, get_call, now, last, owner=None, transient=None, fails
         except Exception as e:
             log.debug("%s failed %s", "poll_watches", type(e).__name__)
             ls, cs = _failure(wid, w, e, transient, fails)
+            if isinstance(e, SignInFailed):
+                last[wid] = now + SIGN_IN_RETRY_SECONDS - 60  # the 60 s poll floor makes up the rest
         lines.extend(ls)
         cursors.extend(cs)
     return lines, cursors
