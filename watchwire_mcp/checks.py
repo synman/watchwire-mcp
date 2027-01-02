@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 _CHILD = (
     "import json, re, sys\n"
     "d = json.load(sys.stdin)\n"
-    "m = re.search(d['pattern'], d['text'])\n"
+    "m = re.search(d['pattern'], d['text'], d.get('flags', 0))\n"
     "print(json.dumps([m is not None, None if m is None else "
     "(m.group(1) if m.re.groups else m.group(0))]))\n"
 )
@@ -137,13 +137,14 @@ def regex_too_complex(pattern):
     return _unsafe(sre_parse.parse(pattern), False)
 
 
-def bounded_search(pattern, text, timeout=None):
+def bounded_search(pattern, text, timeout=None, flags=0):
     """(matched, value) for re.search over the first REGEX_TEXT_MAX characters, run in a child process
     killed after timeout seconds, REGEX_TIMEOUT when none is given. A timed-out or failed search is
-    (False, None) with one WARNING that names neither the pattern nor the text."""
+    (False, None) with one WARNING that names neither the pattern nor the text. flags is an int of
+    re flag bits (e.g. re.MULTILINE), passed through to the child's own re.search call."""
     if timeout is None:
         timeout = REGEX_TIMEOUT
-    payload = json.dumps({"pattern": pattern, "text": text[:REGEX_TEXT_MAX]})
+    payload = json.dumps({"pattern": pattern, "text": text[:REGEX_TEXT_MAX], "flags": flags})
     try:
         proc = subprocess.run([sys.executable, "-I", "-c", _CHILD], input=payload,
                               capture_output=True, text=True, timeout=timeout, env={})

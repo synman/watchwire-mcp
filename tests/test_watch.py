@@ -522,7 +522,9 @@ class BoundedChatRegexTests(unittest.TestCase):
         client = FakeClient({"messages": [msg(1, self.TEXT)]})
         started = time.monotonic()
         # Only the cut-off is under test here, so a 0.5 s bound proves it as well as 2 s.
-        with mock.patch.object(checks.bounded_search, "__defaults__", (0.5,)):
+        defaults = list(checks.bounded_search.__defaults__)
+        defaults[0] = 0.5
+        with mock.patch.object(checks.bounded_search, "__defaults__", tuple(defaults)):
             lines = watch.poll_once(client, self.chat(flags=[{"label": "x", "text": self.BAD}]), gap=0)
         self.assertLess(time.monotonic() - started, 15)
         self.assertEqual([l for l in lines if l.startswith("FLAG ")], [])

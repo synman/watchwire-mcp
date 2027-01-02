@@ -38,7 +38,7 @@ def _check_condition(condition):
     if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN:
         raise ValueError("kb condition pattern must be 1 to %d characters" % MAX_PATTERN)
     try:
-        re.compile(pattern)
+        re.compile(pattern, re.MULTILINE)
     except re.error as exc:
         raise ValueError("kb condition pattern does not compile: %s" % exc) from exc
     if regex_too_complex(pattern):
@@ -77,7 +77,7 @@ def _matches(condition, body):
     pattern; a timed-out or failed search reads as no match, same as http_probe's own predicate."""
     if body is None:
         return False
-    found, value = bounded_search(condition["pattern"], body)
+    found, value = bounded_search(condition["pattern"], body, flags=re.MULTILINE)
     since = condition.get("since")
     truth = found and (since is None or (value or "") >= since)
     if condition.get("negate"):

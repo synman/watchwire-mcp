@@ -171,6 +171,11 @@ def test_a_pattern_that_would_hang_reads_as_no_match_instead():
     assert kb._matches(condition, "a" * 5000) is False
 
 
+def test_condition_matches_an_anchored_pattern_past_the_first_line():
+    condition = {"pattern": r"^- \[ \]"}
+    assert kb._matches(condition, "# Title\nsome text\n- [ ] open item on line 3") is True
+
+
 def test_quiet_after_needs_no_condition_to_fire():
     target = {"topic": "a-topic", "quiet_after": 3600}
     clock = iter([1000.0, 5000.0]).__next__

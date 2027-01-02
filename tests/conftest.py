@@ -80,5 +80,7 @@ def short_regex_bound(monkeypatch):
     so a short bound proves the same thing as the 2 s production bound.
     """
     from watchwire_mcp import checks
-    monkeypatch.setattr(checks.bounded_search, "__defaults__", (0.5,))
+    defaults = list(checks.bounded_search.__defaults__)
+    defaults[0] = 0.5  # timeout is the first defaulted parameter; leave any others (e.g. flags) as shipped
+    monkeypatch.setattr(checks.bounded_search, "__defaults__", tuple(defaults))
     return 0.5
