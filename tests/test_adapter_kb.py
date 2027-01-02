@@ -211,6 +211,43 @@ def test_condition_reads_the_whole_body_past_the_old_65536_char_cut():
     assert kb._matches(negated, body) is False
 
 
+def test_an_edge_survives_an_unresolved_poll_in_between():
+    # routing whisper 62b66f436c2c: a single failed search must not erase the last known truth the next
+    # edge compares against. open, one failed search, then closed: the close must still wake once.
+    condition = {"pattern": r"- \[ \]", "negate": True}
+    target = {"topic": "a-topic", "condition": condition}
+    from watchwire_mcp.checks import resolved_search as _real
+    calls = iter([ok("- [ ] open"), ok("- [ ] open"), ok("- [x] done")])
+    import watchwire_mcp.adapters.kb as kb_module
+
+    def flaky_search(pattern, text, timeout=None, flags=0):
+        if "open" in text:
+            return False, False, None  # unresolved, as if the search timed out
+        return _real(pattern, text, flags=flags)
+    kb_module.resolved_search = flaky_search
+    try:
+        assert lines_for_target(target, *calls) == [[], [], ["KB topic a-topic now matches its condition"]]
+    finally:
+        kb_module.resolved_search = _real
+
+
+def test_five_unresolved_polls_in_a_row_wake_once():
+    condition = {"pattern": r"never-matches"}
+    target = {"topic": "a-topic", "condition": condition}
+    import watchwire_mcp.adapters.kb as kb_module
+    from watchwire_mcp.checks import resolved_search as _real
+
+    def always_fails(pattern, text, timeout=None, flags=0):
+        return False, False, None
+    kb_module.resolved_search = always_fails
+    try:
+        out = lines_for_target(target, *[ok("body")] * 7)
+    finally:
+        kb_module.resolved_search = _real
+    flat = [line for polled in out for line in polled]
+    assert flat == ["KB topic a-topic condition could not be read for 5 polls in a row"]
+
+
 def test_quiet_after_needs_no_condition_to_fire():
     target = {"topic": "a-topic", "quiet_after": 3600}
     clock = iter([1000.0, 5000.0]).__next__

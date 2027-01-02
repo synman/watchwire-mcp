@@ -127,8 +127,17 @@ def _changed(old, new):
 def advance(old, new):
     """Fold forward changed_at/quiet_fired: a body change resets the quiet clock; otherwise carry the
     prior changed_at and latch quiet_fired true once it has fired, so it never fires twice in one
-    quiet spell."""
+    quiet spell. Also folds forward last_known_matched (the last RESOLVED truth, carried across an
+    unresolved poll so a later edge still has something real to compare against) and unresolved_run
+    (consecutive unresolved polls, reset to 0 the moment one resolves)."""
     new = dict(new)
+    if "matched" in new:
+        if new["matched"] is not None:
+            new["last_known_matched"] = new["matched"]
+            new["unresolved_run"] = 0
+        else:
+            new["last_known_matched"] = old.get("last_known_matched", old.get("matched"))
+            new["unresolved_run"] = old.get("unresolved_run", 0) + 1
     if _changed(old, new):
         new["changed_at"] = new["checked_at"]
         new["quiet_fired"] = False
@@ -146,12 +155,18 @@ def advance(old, new):
     return new
 
 
+UNRESOLVED_WAKE_AFTER = 5
+
+
 def diff(old, new):
     """One line when the topic is written, edited or removed — but with ``condition`` set, an edit alone
-    (no predicate edge) is silent: wake only on "removed", the edge line, or the quiet line, never on
-    every write. Two more lines are possible when the target carries them: a condition transition (edge-
-    triggered between two KNOWN truth values; a transition into or out of an unresolved read wakes
-    nobody), and one quiet-limit wake per quiet spell, never on the same poll the body itself changed."""
+    (no predicate edge) is silent: wake only on "removed", the edge line, the unreadable line, or the
+    quiet line, never on every write. The edge compares the last RESOLVED truth (never lost to a run of
+    unresolved polls in between) against this poll's own resolved truth; a history with no resolution at
+    all yet reads as false for that comparison, so a first-ever resolution to true still edges. A run of
+    UNRESOLVED_WAKE_AFTER consecutive unresolved polls wakes once, never again until one resolves, same
+    as the process checks' own stayed-unread wake. One quiet-limit wake per quiet spell, never on the
+    same poll the body itself changed."""
     topic = new["topic"]
     has_condition = "matched" in new
     lines = []
@@ -163,12 +178,20 @@ def diff(old, new):
         elif new.get("digest") != old.get("digest"):
             lines.append("KB topic %s changed: %s" % (topic, new.get("heading", "")))
     if has_condition:
-        old_matched, new_matched = old.get("matched"), new.get("matched")
-        if old_matched is not None and new_matched is not None and old_matched != new_matched:
-            if new_matched:
-                lines.append("KB topic %s now matches its condition" % topic)
-            else:
-                lines.append("KB topic %s no longer matches its condition" % topic)
+        new_matched = new.get("matched")
+        if new_matched is None:
+            run = old.get("unresolved_run", 0) + 1
+            if run == UNRESOLVED_WAKE_AFTER:
+                lines.append("KB topic %s condition could not be read for %d polls in a row" % (topic, run))
+        else:
+            old_known = old.get("last_known_matched", old.get("matched"))
+            if old_known is None:
+                old_known = False
+            if old_known != new_matched:
+                if new_matched:
+                    lines.append("KB topic %s now matches its condition" % topic)
+                else:
+                    lines.append("KB topic %s no longer matches its condition" % topic)
     quiet_after = new.get("quiet_after")
     if (quiet_after and new.get("exists") and new.get("matched", False) is False
             and not old.get("quiet_fired") and not _changed(old, new)):

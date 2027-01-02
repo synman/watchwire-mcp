@@ -89,7 +89,9 @@ description: Target keys, wake lines and traps for the 13 sources that watch a r
   that is normally present can wake when it goes away instead, such as the last open checklist box
   closing. Lines: "KB topic KEY now matches its condition", "KB topic KEY no longer matches its
   condition". With `condition` set, an edit alone is silent — only the edge, the quiet line below, or
-  a removal wake you. A timed-out or failed search reads as unresolved, never flipped into a match.
+  a removal wake you. A timed-out or failed search reads as unresolved, never flipped into a match, but
+  the last resolved truth is kept for the next edge; 5 unresolved polls in a row wake "KB topic KEY
+  condition could not be read for 5 polls in a row" once, again only after one resolves and then fails 5 more.
 - `quiet_after` is a whole number of seconds, at least 3600. The first poll where the topic's last
   change is at least that old, and `condition` still reads false (or is absent), wakes "KB topic KEY
   quiet for N seconds with its condition still false" once, then not again until the topic changes —
