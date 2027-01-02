@@ -79,15 +79,16 @@ description: Target keys, wake lines and traps for the 13 sources that watch a r
 - `condition` names a body predicate this service watches for you:
 
   ```
-  {"pattern": "a regex, 1 to 200 characters, checked at add time", "group": 1, "since": "2027-01-01", "negate": true}
+  {"pattern": "a regex, 1 to 200 characters, checked at add time", "since": "2027-01-01", "negate": true}
   ```
 
   Only `pattern` is required. Edge-triggered: it wakes once when the body's truth value flips, never
-  again while it holds. With no `group` the match's presence is the truth; with `group` set, the truth
-  also needs that group's text to be at or after `since` when `since` is given, compared as a plain
-  string in date order. `negate` flips the truth, so a pattern that is normally present can wake when
-  it goes away instead, such as the last open checklist box closing. Lines: "KB topic KEY now matches
-  its condition", "KB topic KEY no longer matches its condition".
+  again while it holds. The matched text is the pattern's first capturing group, or the whole match
+  when it has none — the same rule `http_probe`'s own `pattern` key uses. When `since` is given, the
+  truth also needs that matched text to be at or after it, compared as a plain string in date order.
+  `negate` flips the truth, so a pattern that is normally present can wake when it goes away instead,
+  such as the last open checklist box closing. Lines: "KB topic KEY now matches its condition", "KB
+  topic KEY no longer matches its condition".
 - `quiet_after` is a whole number of seconds, at least 3600. The first poll where the topic's last
   change is at least that old, and `condition` still reads false (or is absent), wakes "KB topic KEY
   quiet for N seconds with its condition still false" once, then not again until the topic changes —
