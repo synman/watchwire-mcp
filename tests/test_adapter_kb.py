@@ -131,32 +131,50 @@ def test_quiet_after_floor_is_accepted():
 
 
 def test_condition_wakes_edge_triggered_only():
+    # With a condition set, an edit alone is silent: no "changed" line, ever — only the edge, the quiet
+    # line, or a removal wake anyone (routing whisper f8760bbd366c, gap 2 of 94935aab3a7a's KB closure watch).
     target = {"topic": "a-topic", "condition": {"pattern": r"- \[ \]"}}
     assert lines_for_target(target,
                              ok("# T\n- [ ] open"), ok("# T\n- [ ] open"), ok("# T\n- [x] done")) == [
-        [], [], ["KB topic a-topic changed: T", "KB topic a-topic no longer matches its condition"]]
+        [], [], ["KB topic a-topic no longer matches its condition"]]
+
+
+def test_condition_suppresses_the_changed_line_but_plain_kb_keeps_it():
+    # A condition watch wakes only on its edge for an edit that does not flip the predicate.
+    target = {"topic": "a-topic", "condition": {"pattern": r"never-matches"}}
+    assert lines_for_target(target, ok("one"), ok("two"), ok("three")) == [[], [], []]
+    # A plain kb watch with no condition keeps the "changed" line (unaffected by the fix above).
+    assert lines_for(ok("one"), ok("two")) == [[], ["KB topic a-topic changed: two"]]
 
 
 def test_condition_negate_wakes_when_a_present_pattern_disappears():
     target = {"topic": "a-topic", "condition": {"pattern": r"- \[ \]", "negate": True}}
     assert lines_for_target(target,
                              ok("# T\n- [ ] open"), ok("# T\n- [x] done")) == [
-        [], ["KB topic a-topic changed: T", "KB topic a-topic now matches its condition"]]
+        [], ["KB topic a-topic now matches its condition"]]
 
 
 def test_condition_since_gates_on_the_matched_text():
     target = {"topic": "a-topic", "condition": {"pattern": r"as of (\S+)", "since": "2027-01-01"}}
     assert lines_for_target(target,
                              ok("as of 2026-12-31"), ok("as of 2027-01-02")) == [
-        [], ["KB topic a-topic changed: as of 2027-01-02", "KB topic a-topic now matches its condition"]]
+        [], ["KB topic a-topic now matches its condition"]]
 
 
 def test_quiet_after_fires_once_per_quiet_spell():
     clock = iter([1000.0, 5000.0, 5100.0, 5200.0]).__next__
     target = {"topic": "a-topic", "condition": {"pattern": r"never-matches"}, "quiet_after": 3600}
     assert lines_for_target(target, ok("body"), ok("body"), ok("body"), ok("body new"), clock=clock) == [
-        [], ["KB topic a-topic quiet for 4000 seconds with its condition still false"], [],
-        ["KB topic a-topic changed: body new"]]
+        [], ["KB topic a-topic quiet for 4000 seconds with its condition still false"], [], []]
+
+
+def test_quiet_never_fires_on_the_same_poll_the_body_changed():
+    # routing whisper 92db4132f0ba, gap 3: old.changed_at is stale once the body moves, so a naive elapsed
+    # check can cross quiet_after on the very poll that reset it. body "x" at t=0, "y" at t=4000 — the
+    # change itself must stay silent (no condition, so no edge line either) and no quiet line fires.
+    clock = iter([0.0, 4000.0]).__next__
+    target = {"topic": "a-topic", "condition": {"pattern": r"^done"}, "quiet_after": 3600}
+    assert lines_for_target(target, ok("x"), ok("y"), clock=clock) == [[], []]
 
 
 def test_a_catastrophic_pattern_is_refused_at_add_time():
@@ -164,16 +182,33 @@ def test_a_catastrophic_pattern_is_refused_at_add_time():
         kb.check_target({"topic": "a-topic", "condition": {"pattern": r"^(a+)+$"}})
 
 
-def test_a_pattern_that_would_hang_reads_as_no_match_instead():
-    # regex_too_complex lets this one through (no nested repeat, no backreference) but it is still
-    # slow on a crafted input; bounded_search's subprocess timeout must recover rather than hang.
+def test_a_pattern_that_would_hang_reads_as_unresolved_never_a_known_match(monkeypatch):
+    # regex_too_complex lets this one through (no nested repeat, no backreference) but it is still slow on
+    # a crafted input; the subprocess timeout must recover rather than hang, and the unresolved read must
+    # never be taken as a known False (routing whisper 8ce41c4d9198, gap 1: negate must never turn an
+    # unresolved answer into a match).
+    from watchwire_mcp import checks
+    monkeypatch.setattr(checks, "REGEX_TIMEOUT", 0.5)
     condition = {"pattern": r"(a|a)*b"}
-    assert kb._matches(condition, "a" * 5000) is False
+    assert kb._matches(condition, "a" * 5000) is None
+    negated = {"pattern": r"(a|a)*b", "negate": True}
+    assert kb._matches(negated, "a" * 5000) is None
 
 
 def test_condition_matches_an_anchored_pattern_past_the_first_line():
     condition = {"pattern": r"^- \[ \]"}
     assert kb._matches(condition, "# Title\nsome text\n- [ ] open item on line 3") is True
+
+
+def test_condition_reads_the_whole_body_past_the_old_65536_char_cut():
+    # routing whisper 8ce41c4d9198, gap 1: bounded_search's REGEX_TEXT_MAX cut missed a mark deep in a
+    # long tracker; _matches must search the whole body, not the first 65,536 characters of it.
+    from watchwire_mcp.checks import REGEX_TEXT_MAX
+    body = ("x" * (REGEX_TEXT_MAX + 5000)) + "- [ ] close: open item past the old cut"
+    condition = {"pattern": r"- \[ \] close:"}
+    assert kb._matches(condition, body) is True
+    negated = {"pattern": r"- \[ \] close:", "negate": True}
+    assert kb._matches(negated, body) is False
 
 
 def test_quiet_after_needs_no_condition_to_fire():

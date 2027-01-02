@@ -74,7 +74,7 @@ description: Target keys, wake lines and traps for the 13 sources that watch a r
 - Target: `topic`, a topic key. It need not exist yet. Optional `condition` and `quiet_after` drive a
   topic to closure instead of only noticing it changed.
 - Lines: "KB topic KEY written: FIRST-LINE", "KB topic KEY changed: FIRST-LINE", "KB topic KEY removed".
-- A change to metadata alone is silent. Your own edits wake you.
+  A change to metadata alone is silent; your own edits wake you.
 - A topic that exists at add time is baseline. Read it now if you wait for an answer that may be there.
 - `condition` names a body predicate this service watches for you:
 
@@ -83,21 +83,19 @@ description: Target keys, wake lines and traps for the 13 sources that watch a r
   ```
 
   Only `pattern` is required. Edge-triggered: it wakes once when the body's truth value flips, never
-  again while it holds. The matched text is the pattern's first capturing group, or the whole match
-  when it has none — the same rule `http_probe`'s own `pattern` key uses. When `since` is given, the
-  truth also needs that matched text to be at or after it, compared as a plain string in date order.
-  `negate` flips the truth, so a pattern that is normally present can wake when it goes away instead,
-  such as the last open checklist box closing. Lines: "KB topic KEY now matches its condition", "KB
-  topic KEY no longer matches its condition".
+  again while it holds, searching the whole body, never cut short. The matched text is the pattern's
+  first capturing group, or the whole match when it has none. When `since` is given, the truth also
+  needs that matched text to be at or after it, in date order. `negate` flips the truth, so a pattern
+  that is normally present can wake when it goes away instead, such as the last open checklist box
+  closing. Lines: "KB topic KEY now matches its condition", "KB topic KEY no longer matches its
+  condition". With `condition` set, an edit alone is silent — only the edge, the quiet line below, or
+  a removal wake you. A timed-out or failed search reads as unresolved, never flipped into a match.
 - `quiet_after` is a whole number of seconds, at least 3600. The first poll where the topic's last
   change is at least that old, and `condition` still reads false (or is absent), wakes "KB topic KEY
   quiet for N seconds with its condition still false" once, then not again until the topic changes —
-  one wake per quiet spell, never a repeat, by the `quiet_fired` latch, reset only when the body changes.
-- A body change always wakes on its own line, even the same poll a quiet wake or a condition wake fires.
-- `condition` reads the raw body text, code fences and quoted examples included. A pattern such as an
-  open checklist box can match one sitting inside a code block or a quoted example, not a real open
-  item, and read the body as still open when it is not. Write a pattern narrow enough to avoid that, or
-  check the body yourself before acting on the wake.
+  one wake per quiet spell, never a repeat, never on the poll the body itself just changed.
+- `condition` reads the raw body, code fences and quoted examples included: an open checklist box can
+  match one sitting in a quoted example, not a real open item. Narrow the pattern, or check the body.
 
 ## mail
 

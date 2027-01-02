@@ -4,20 +4,23 @@ Pure functions only. The engine owns the cursor, so snapshot and diff hold no st
 not exist yet is a state, not an error, so an owner can wait for one to be written.
 
 Two optional target keys ride on top of the plain body-change wake: ``condition``, an edge-triggered
-regex predicate over the body (wakes once on True->False or False->True), and ``quiet_after``, which
-wakes once after that many quiet seconds with the condition still false (never again until the body
-changes). Both read the clock through the ``clock`` parameter, following the azure/mcp adapters'
-own ``clock=time.time`` convention, so the engine's own poll schedule stays untouched. The regex match
-itself runs the same checked/bounded path as http_probe's own body pattern (regex_too_complex at add
-time, bounded_search, subprocess-isolated and timed out, at poll time) — a body-matching regex is the
-same risk there as here, and it gets the same guard.
+regex predicate over the body (wakes once on True->False or False->True, and suppresses the plain
+write/change line so a watch with a condition wakes only on its edge, its quiet line, or a removal),
+and ``quiet_after``, which wakes once after that many quiet seconds with the condition still false
+(never again until the body changes, and never on the same poll the body changed). Both read the clock
+through the ``clock`` parameter, following the azure/mcp adapters' own ``clock=time.time`` convention, so
+the engine's own poll schedule stays untouched. ``condition`` is checked at add time
+(regex_too_complex) and matched at poll time with ``checks.resolved_search`` over the WHOLE body, never
+truncated — a kb topic can run well past ``checks.REGEX_TEXT_MAX``, and a cut, timed-out or failed search
+reads as None, an unresolved state a negated pattern can never flip into a match: a topic that cannot be
+read in full is never taken as done.
 """
 
 import hashlib
 import re
 import time
 
-from watchwire_mcp.checks import bounded_search, regex_too_complex
+from watchwire_mcp.checks import regex_too_complex, resolved_search
 
 SOURCE = "kb"
 MOUNT = "kb-mcp"
@@ -72,12 +75,15 @@ def _heading(body):
 
 
 def _matches(condition, body):
-    """Whether body currently satisfies condition. False when body is None (the topic is absent). The
-    match itself is bounded_search's own subprocess, killed after its own timeout on a pathological
-    pattern; a timed-out or failed search reads as no match, same as http_probe's own predicate."""
+    """True or False when the predicate resolved against the WHOLE body (resolved_search, not
+    bounded_search, so a body past REGEX_TEXT_MAX is still read in full). None when the topic is absent,
+    or the search could not be trusted: it timed out or failed. None is never flipped to True by negate —
+    a topic that cannot be read is never taken as done."""
     if body is None:
         return False
-    found, value = bounded_search(condition["pattern"], body, flags=re.MULTILINE)
+    resolved, found, value = resolved_search(condition["pattern"], body, flags=re.MULTILINE)
+    if not resolved:
+        return None
     since = condition.get("since")
     truth = found and (since is None or (value or "") >= since)
     if condition.get("negate"):
@@ -132,7 +138,7 @@ def advance(old, new):
         new["quiet_fired"] = True
         return new
     quiet_after = new.get("quiet_after")
-    if quiet_after and new.get("exists") and not new.get("matched", False):
+    if quiet_after and new.get("exists") and new.get("matched", False) is False:
         elapsed = new["checked_at"] - new["changed_at"]
         new["quiet_fired"] = elapsed >= quiet_after
     else:
@@ -141,25 +147,31 @@ def advance(old, new):
 
 
 def diff(old, new):
-    """One line when the topic is written, edited or removed. A change to its metadata alone wakes
-    nobody. Two more lines are possible when the target carries them: a condition transition (edge-
-    triggered, never repeats on an unchanged truth value), and one quiet-limit wake per quiet spell."""
+    """One line when the topic is written, edited or removed — but with ``condition`` set, an edit alone
+    (no predicate edge) is silent: wake only on "removed", the edge line, or the quiet line, never on
+    every write. Two more lines are possible when the target carries them: a condition transition (edge-
+    triggered between two KNOWN truth values; a transition into or out of an unresolved read wakes
+    nobody), and one quiet-limit wake per quiet spell, never on the same poll the body itself changed."""
     topic = new["topic"]
+    has_condition = "matched" in new
     lines = []
     if old.get("exists") and not new.get("exists"):
         lines.append("KB topic %s removed" % topic)
-    elif new.get("exists") and not old.get("exists"):
-        lines.append("KB topic %s written: %s" % (topic, new.get("heading", "")))
-    elif new.get("digest") != old.get("digest"):
-        lines.append("KB topic %s changed: %s" % (topic, new.get("heading", "")))
-    if "matched" in new:
-        old_matched, new_matched = bool(old.get("matched")), bool(new.get("matched"))
-        if new_matched and not old_matched:
-            lines.append("KB topic %s now matches its condition" % topic)
-        elif old_matched and not new_matched:
-            lines.append("KB topic %s no longer matches its condition" % topic)
+    elif not has_condition:
+        if new.get("exists") and not old.get("exists"):
+            lines.append("KB topic %s written: %s" % (topic, new.get("heading", "")))
+        elif new.get("digest") != old.get("digest"):
+            lines.append("KB topic %s changed: %s" % (topic, new.get("heading", "")))
+    if has_condition:
+        old_matched, new_matched = old.get("matched"), new.get("matched")
+        if old_matched is not None and new_matched is not None and old_matched != new_matched:
+            if new_matched:
+                lines.append("KB topic %s now matches its condition" % topic)
+            else:
+                lines.append("KB topic %s no longer matches its condition" % topic)
     quiet_after = new.get("quiet_after")
-    if quiet_after and new.get("exists") and not new.get("matched", False) and not old.get("quiet_fired"):
+    if (quiet_after and new.get("exists") and new.get("matched", False) is False
+            and not old.get("quiet_fired") and not _changed(old, new)):
         changed_at = old.get("changed_at", new.get("checked_at", 0))
         elapsed = new.get("checked_at", 0) - changed_at
         if elapsed >= quiet_after:

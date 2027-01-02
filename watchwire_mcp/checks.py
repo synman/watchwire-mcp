@@ -137,6 +137,31 @@ def regex_too_complex(pattern):
     return _unsafe(sre_parse.parse(pattern), False)
 
 
+def _search_once(pattern, text, timeout, flags):
+    """(ran, matched, value) for one subprocess re.search call over exactly the text given. ran is False
+    on a timeout, a failed start, a nonzero exit, or output that does not parse — every case bounded_search
+    folds into (False, None); matched and value are meaningless when ran is False."""
+    payload = json.dumps({"pattern": pattern, "text": text, "flags": flags})
+    try:
+        proc = subprocess.run([sys.executable, "-I", "-c", _CHILD], input=payload,
+                              capture_output=True, text=True, timeout=timeout, env={})
+    except subprocess.TimeoutExpired:
+        log.warning("owner regex timed out after %.1f s", timeout)
+        return False, False, None
+    except OSError:
+        log.warning("owner regex search failed")
+        return False, False, None
+    if proc.returncode != 0:
+        log.warning("owner regex search failed")
+        return False, False, None
+    try:
+        matched, value = json.loads(proc.stdout)
+    except (ValueError, TypeError):
+        log.warning("owner regex search failed")
+        return False, False, None
+    return True, bool(matched), value
+
+
 def bounded_search(pattern, text, timeout=None, flags=0):
     """(matched, value) for re.search over the first REGEX_TEXT_MAX characters, run in a child process
     killed after timeout seconds, REGEX_TIMEOUT when none is given. A timed-out or failed search is
@@ -144,25 +169,20 @@ def bounded_search(pattern, text, timeout=None, flags=0):
     re flag bits (e.g. re.MULTILINE), passed through to the child's own re.search call."""
     if timeout is None:
         timeout = REGEX_TIMEOUT
-    payload = json.dumps({"pattern": pattern, "text": text[:REGEX_TEXT_MAX], "flags": flags})
-    try:
-        proc = subprocess.run([sys.executable, "-I", "-c", _CHILD], input=payload,
-                              capture_output=True, text=True, timeout=timeout, env={})
-    except subprocess.TimeoutExpired:
-        log.warning("owner regex timed out after %.1f s", timeout)
-        return False, None
-    except OSError:
-        log.warning("owner regex search failed")
-        return False, None
-    if proc.returncode != 0:
-        log.warning("owner regex search failed")
-        return False, None
-    try:
-        matched, value = json.loads(proc.stdout)
-    except (ValueError, TypeError):
-        log.warning("owner regex search failed")
-        return False, None
-    return bool(matched), value
+    _ran, matched, value = _search_once(pattern, text[:REGEX_TEXT_MAX], timeout, flags)
+    return matched, value
+
+
+def resolved_search(pattern, text, timeout=None, flags=0):
+    """(resolved, matched, value) for re.search over the WHOLE of text, with no REGEX_TEXT_MAX cut, the
+    same subprocess-isolated, timed-out way as bounded_search. resolved is False when the child timed out
+    or could not answer; matched is then always False and must never be read as a real no-match, and a
+    negated predicate must never turn an unresolved answer into a match. Use this, not bounded_search,
+    when the caller must search all of a text it does not itself bound the size of — such as a kb topic's
+    body — rather than silently read less than all of it as the whole answer."""
+    if timeout is None:
+        timeout = REGEX_TIMEOUT
+    return _search_once(pattern, text, timeout, flags)
 
 
 KB_STORE_DIR_RE = r"kb-store(-[a-z0-9][a-z0-9.-]{0,62})?"
