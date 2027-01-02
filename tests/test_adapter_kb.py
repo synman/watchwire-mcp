@@ -248,6 +248,22 @@ def test_five_unresolved_polls_in_a_row_wake_once():
     assert flat == ["KB topic a-topic condition could not be read for 5 polls in a row"]
 
 
+def test_a_first_write_wakes_even_with_a_condition_that_does_not_yet_match():
+    # reviewer finding A on 34ca216: a topic's first write was silently dropped when a condition is set
+    # and the body does not yet satisfy it — existence, unlike an edit, always wakes.
+    target = {"topic": "a-topic", "condition": {"pattern": "never-matches"}}
+    assert lines_for_target(target, MISSING, ok("# New\nbody")) == [
+        [], ["KB topic a-topic written: New"]]
+
+
+def test_removal_never_also_carries_a_condition_line():
+    # reviewer finding B on 34ca216: removing a topic whose condition was last known true must fire only
+    # "removed", never a second "no longer matches its condition" line for the same event.
+    target = {"topic": "a-topic", "condition": {"pattern": "body"}}
+    assert lines_for_target(target, ok("body"), MISSING) == [
+        [], ["KB topic a-topic removed"]]
+
+
 def test_quiet_after_needs_no_condition_to_fire():
     target = {"topic": "a-topic", "quiet_after": 3600}
     clock = iter([1000.0, 5000.0]).__next__

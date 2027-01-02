@@ -159,25 +159,27 @@ UNRESOLVED_WAKE_AFTER = 5
 
 
 def diff(old, new):
-    """One line when the topic is written, edited or removed — but with ``condition`` set, an edit alone
-    (no predicate edge) is silent: wake only on "removed", the edge line, the unreadable line, or the
-    quiet line, never on every write. The edge compares the last RESOLVED truth (never lost to a run of
-    unresolved polls in between) against this poll's own resolved truth; a history with no resolution at
-    all yet reads as false for that comparison, so a first-ever resolution to true still edges. A run of
-    UNRESOLVED_WAKE_AFTER consecutive unresolved polls wakes once, never again until one resolves, same
-    as the process checks' own stayed-unread wake. One quiet-limit wake per quiet spell, never on the
-    same poll the body itself changed."""
+    """One line when the topic is written or removed, always — those are existence transitions, not
+    edits. With ``condition`` set, an in-place EDIT alone (no predicate edge) is silent: no "changed"
+    line, only the edge line, the unreadable line, or the quiet line. A removal is terminal for this
+    poll: it never also carries a condition edge line, even when the condition's last known truth was
+    true. The edge compares the last RESOLVED truth (never lost to a run of unresolved polls in between)
+    against this poll's own resolved truth; a history with no resolution at all yet reads as false for
+    that comparison, so a first-ever resolution to true still edges. A run of UNRESOLVED_WAKE_AFTER
+    consecutive unresolved polls wakes once, never again until one resolves, same as the process checks'
+    own stayed-unread wake. One quiet-limit wake per quiet spell, never on the same poll the body itself
+    changed."""
     topic = new["topic"]
     has_condition = "matched" in new
+    removed = bool(old.get("exists")) and not new.get("exists")
     lines = []
-    if old.get("exists") and not new.get("exists"):
+    if removed:
         lines.append("KB topic %s removed" % topic)
-    elif not has_condition:
-        if new.get("exists") and not old.get("exists"):
-            lines.append("KB topic %s written: %s" % (topic, new.get("heading", "")))
-        elif new.get("digest") != old.get("digest"):
-            lines.append("KB topic %s changed: %s" % (topic, new.get("heading", "")))
-    if has_condition:
+    elif new.get("exists") and not old.get("exists"):
+        lines.append("KB topic %s written: %s" % (topic, new.get("heading", "")))
+    elif not has_condition and new.get("digest") != old.get("digest"):
+        lines.append("KB topic %s changed: %s" % (topic, new.get("heading", "")))
+    if has_condition and not removed:
         new_matched = new.get("matched")
         if new_matched is None:
             run = old.get("unresolved_run", 0) + 1
