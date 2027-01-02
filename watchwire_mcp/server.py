@@ -52,7 +52,7 @@ SOURCE_FIELDS = {
     "github": (("repo",), ("events", "interval", "issue", "kind", "pr", "skip_actors")),
     "http_probe": (("url", "when"), ("auth", "interval", "json_path", "pattern")),
     "jira": (("key",), ()),
-    "kb": (("topic",), ()),
+    "kb": (("topic",), ("condition", "quiet_after")),
     "mail": (("query",), ("mailbox", "subject")),
     "mcp": (("server", "tool", "predicate"), ("arguments", "select", "starts_with", "interval")),
     "presence": (("chat_id", "guest"), ()),
@@ -75,7 +75,9 @@ USE_FOR = {
     "github": "a GitHub pull request, issue or release moves, or a repository gets a new issue, pull request, comment or release",
     "http_probe": "a value in a web response crosses a limit, or the page goes away",
     "jira": "a Jira issue gets a comment, a status or an assignee",
-    "kb": "a knowledge topic is written, edited or removed, such as an answer another session will store",
+    "kb": "a knowledge topic is written, edited or removed, such as an answer another session will store; "
+          "or, with condition, a regex over its body turns true or false; or, with quiet_after, it has gone "
+          "quiet for that many seconds with condition still false",
     "mail": "a message matching a search arrives",
     "mcp": "a read-only tool's answer on an allowed server appears, changes or crosses a number",
     "presence": "a guest leaves or rejoins a meeting",

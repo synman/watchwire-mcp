@@ -79,3 +79,87 @@ def test_a_token_in_the_heading_is_still_masked():
 def test_another_source_cannot_use_the_topic_form_to_show_a_token():
     line = "NEW w src=chat :: KB topic %s changed: x" % TOKEN
     assert TOKEN not in digest.mask(line)
+
+
+def lines_for_target(target, *items, clock=None):
+    """Same as lines_for, but with a custom target and (optionally) a controllable clock."""
+    call = answers(*items)
+    watch = {"source": "kb", "target": target}
+    out, last = [], {}
+    clock = clock or (lambda: 1000.0)
+    for n in range(len(items)):
+        lines, cursors = _poll(watch, call, 1000 + n * 60, last, clock)
+        out.append([line.split(" :: ")[1] for line in lines])
+        if cursors:
+            watch.update(engine.decode(cursors[0].split()[-1]))
+    return out
+
+
+def _poll(watch, call, now, last, clock):
+    """engine.poll_watches, but with the kb adapter's own snapshot clock patched for the run."""
+    import watchwire_mcp.adapters.kb as kb_module
+    orig = kb_module.snapshot
+
+    def patched(c, target, clock=clock):
+        return orig(c, target, clock=clock)
+    kb_module.snapshot = patched
+    try:
+        return engine.poll_watches({"w": watch}, lambda adapter: call, now, last)
+    finally:
+        kb_module.snapshot = orig
+
+
+@pytest.mark.parametrize("condition", [{"pattern": "["}, {"pattern": ""}, {"pattern": "x", "group": "1"}, 5])
+def test_a_bad_condition_is_refused(condition):
+    with pytest.raises(ValueError):
+        kb.check_target({"topic": "a-topic", "condition": condition})
+
+
+def test_a_good_condition_is_accepted():
+    kb.check_target({"topic": "a-topic", "condition": {"pattern": r"status: (\w+)", "group": 1}})
+
+
+@pytest.mark.parametrize("quiet_after", [3599, -1, "1h", True])
+def test_a_bad_quiet_after_is_refused(quiet_after):
+    with pytest.raises(ValueError, match="quiet_after"):
+        kb.check_target({"topic": "a-topic", "quiet_after": quiet_after})
+
+
+def test_quiet_after_floor_is_accepted():
+    kb.check_target({"topic": "a-topic", "quiet_after": 3600})
+
+
+def test_condition_wakes_edge_triggered_only():
+    target = {"topic": "a-topic", "condition": {"pattern": r"- \[ \]"}}
+    assert lines_for_target(target,
+                             ok("# T\n- [ ] open"), ok("# T\n- [ ] open"), ok("# T\n- [x] done")) == [
+        [], [], ["KB topic a-topic changed: T", "KB topic a-topic no longer matches its condition"]]
+
+
+def test_condition_negate_wakes_when_a_present_pattern_disappears():
+    target = {"topic": "a-topic", "condition": {"pattern": r"- \[ \]", "negate": True}}
+    assert lines_for_target(target,
+                             ok("# T\n- [ ] open"), ok("# T\n- [x] done")) == [
+        [], ["KB topic a-topic changed: T", "KB topic a-topic now matches its condition"]]
+
+
+def test_condition_since_gates_on_the_matched_text():
+    target = {"topic": "a-topic", "condition": {"pattern": r"as of (\S+)", "group": 1, "since": "2027-01-01"}}
+    assert lines_for_target(target,
+                             ok("as of 2026-12-31"), ok("as of 2027-01-02")) == [
+        [], ["KB topic a-topic changed: as of 2027-01-02", "KB topic a-topic now matches its condition"]]
+
+
+def test_quiet_after_fires_once_per_quiet_spell():
+    clock = iter([1000.0, 5000.0, 5100.0, 5200.0]).__next__
+    target = {"topic": "a-topic", "condition": {"pattern": r"never-matches"}, "quiet_after": 3600}
+    assert lines_for_target(target, ok("body"), ok("body"), ok("body"), ok("body new"), clock=clock) == [
+        [], ["KB topic a-topic quiet for 4000 seconds with its condition still false"], [],
+        ["KB topic a-topic changed: body new"]]
+
+
+def test_quiet_after_needs_no_condition_to_fire():
+    target = {"topic": "a-topic", "quiet_after": 3600}
+    clock = iter([1000.0, 5000.0]).__next__
+    assert lines_for_target(target, ok("body"), ok("body"), clock=clock) == [
+        [], ["KB topic a-topic quiet for 4000 seconds with its condition still false"]]
