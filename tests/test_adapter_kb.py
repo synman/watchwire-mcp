@@ -109,14 +109,15 @@ def _poll(watch, call, now, last, clock):
         kb_module.snapshot = orig
 
 
-@pytest.mark.parametrize("condition", [{"pattern": "["}, {"pattern": ""}, {"pattern": "x", "group": "1"}, 5])
+@pytest.mark.parametrize("condition", [{"pattern": "["}, {"pattern": ""}, {"pattern": "x", "group": 1},
+                                        {"pattern": "(a+)+$"}, 5])
 def test_a_bad_condition_is_refused(condition):
     with pytest.raises(ValueError):
         kb.check_target({"topic": "a-topic", "condition": condition})
 
 
 def test_a_good_condition_is_accepted():
-    kb.check_target({"topic": "a-topic", "condition": {"pattern": r"status: (\w+)", "group": 1}})
+    kb.check_target({"topic": "a-topic", "condition": {"pattern": r"status: (\w+)"}})
 
 
 @pytest.mark.parametrize("quiet_after", [3599, -1, "1h", True])
@@ -144,7 +145,7 @@ def test_condition_negate_wakes_when_a_present_pattern_disappears():
 
 
 def test_condition_since_gates_on_the_matched_text():
-    target = {"topic": "a-topic", "condition": {"pattern": r"as of (\S+)", "group": 1, "since": "2027-01-01"}}
+    target = {"topic": "a-topic", "condition": {"pattern": r"as of (\S+)", "since": "2027-01-01"}}
     assert lines_for_target(target,
                              ok("as of 2026-12-31"), ok("as of 2027-01-02")) == [
         [], ["KB topic a-topic changed: as of 2027-01-02", "KB topic a-topic now matches its condition"]]
@@ -156,6 +157,18 @@ def test_quiet_after_fires_once_per_quiet_spell():
     assert lines_for_target(target, ok("body"), ok("body"), ok("body"), ok("body new"), clock=clock) == [
         [], ["KB topic a-topic quiet for 4000 seconds with its condition still false"], [],
         ["KB topic a-topic changed: body new"]]
+
+
+def test_a_catastrophic_pattern_is_refused_at_add_time():
+    with pytest.raises(ValueError, match="too complex"):
+        kb.check_target({"topic": "a-topic", "condition": {"pattern": r"^(a+)+$"}})
+
+
+def test_a_pattern_that_would_hang_reads_as_no_match_instead():
+    # regex_too_complex lets this one through (no nested repeat, no backreference) but it is still
+    # slow on a crafted input; bounded_search's subprocess timeout must recover rather than hang.
+    condition = {"pattern": r"(a|a)*b"}
+    assert kb._matches(condition, "a" * 5000) is False
 
 
 def test_quiet_after_needs_no_condition_to_fire():

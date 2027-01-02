@@ -7,12 +7,17 @@ Two optional target keys ride on top of the plain body-change wake: ``condition`
 regex predicate over the body (wakes once on True->False or False->True), and ``quiet_after``, which
 wakes once after that many quiet seconds with the condition still false (never again until the body
 changes). Both read the clock through the ``clock`` parameter, following the azure/mcp adapters'
-own ``clock=time.time`` convention, so the engine's own poll schedule stays untouched.
+own ``clock=time.time`` convention, so the engine's own poll schedule stays untouched. The regex match
+itself runs the same checked/bounded path as http_probe's own body pattern (regex_too_complex at add
+time, bounded_search, subprocess-isolated and timed out, at poll time) — a body-matching regex is the
+same risk there as here, and it gets the same guard.
 """
 
 import hashlib
 import re
 import time
+
+from watchwire_mcp.checks import bounded_search, regex_too_complex
 
 SOURCE = "kb"
 MOUNT = "kb-mcp"
@@ -26,22 +31,18 @@ MIN_QUIET_AFTER = 3600
 def _check_condition(condition):
     if not isinstance(condition, dict):
         raise ValueError("kb condition must be an object")
-    unknown = sorted(set(condition) - {"pattern", "group", "since", "negate"})
+    unknown = sorted(set(condition) - {"pattern", "since", "negate"})
     if unknown:
         raise ValueError("kb condition has unknown key(s): %s" % ", ".join(unknown))
     pattern = condition.get("pattern")
     if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN:
         raise ValueError("kb condition pattern must be 1 to %d characters" % MAX_PATTERN)
     try:
-        compiled = re.compile(pattern, re.MULTILINE)
+        re.compile(pattern)
     except re.error as exc:
         raise ValueError("kb condition pattern does not compile: %s" % exc) from exc
-    group = condition.get("group")
-    if group is not None:
-        if not isinstance(group, int) or isinstance(group, bool) or group < 0:
-            raise ValueError("kb condition group must be a non-negative integer")
-        if group > compiled.groups:
-            raise ValueError("kb condition group %d: the pattern has %d group(s)" % (group, compiled.groups))
+    if regex_too_complex(pattern):
+        raise ValueError("kb condition pattern is too complex")
     since = condition.get("since")
     if since is not None and not isinstance(since, str):
         raise ValueError("kb condition since must be a string")
@@ -71,17 +72,14 @@ def _heading(body):
 
 
 def _matches(condition, body):
-    """Whether body currently satisfies condition. False when body is None (the topic is absent)."""
+    """Whether body currently satisfies condition. False when body is None (the topic is absent). The
+    match itself is bounded_search's own subprocess, killed after its own timeout on a pathological
+    pattern; a timed-out or failed search reads as no match, same as http_probe's own predicate."""
     if body is None:
         return False
-    m = re.search(condition["pattern"], body, re.MULTILINE)
-    if m is None:
-        truth = False
-    else:
-        group = condition.get("group") or 0
-        text = m.group(group) if m.group(group) is not None else ""
-        since = condition.get("since")
-        truth = since is None or text >= since
+    found, value = bounded_search(condition["pattern"], body)
+    since = condition.get("since")
+    truth = found and (since is None or (value or "") >= since)
     if condition.get("negate"):
         truth = not truth
     return truth

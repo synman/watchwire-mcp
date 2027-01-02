@@ -91,7 +91,7 @@ description: Target keys, wake lines and traps for the 13 sources that watch a r
 - `quiet_after` is a whole number of seconds, at least 3600. The first poll where the topic's last
   change is at least that old, and `condition` still reads false (or is absent), wakes "KB topic KEY
   quiet for N seconds with its condition still false" once, then not again until the topic changes —
-  one wake, not a repeat, so it keeps the no-repeat-under-4h rule.
+  one wake per quiet spell, never a repeat, by the `quiet_fired` latch, reset only when the body changes.
 - A body change always wakes on its own line, even the same poll a quiet wake or a condition wake fires.
 - `condition` reads the raw body text, code fences and quoted examples included. A pattern such as an
   open checklist box can match one sitting inside a code block or a quoted example, not a real open
